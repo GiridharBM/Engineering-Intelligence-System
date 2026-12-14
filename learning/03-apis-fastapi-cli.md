@@ -150,6 +150,7 @@ Current commands:
 | `eis project labels <id>` / `exclusions <id>` | Replace or show counts/versions for persisted settings; values are never printed by default |
 | `eis project scans <id>` | List append-only snapshot history newest-first (status/hashes/truncation only); `eis project scan` records each new snapshot |
 | `eis project profile derive|show|list <id>` | Derive/show/list durable profiles from stored snapshots only; summary-first output, evidence paths only with `--evidence`; no rescan or reread |
+| `eis project retention preview|purge <id>` | Explicit retention: preview counts/ages only (no writes); purge requires `--older-than-days` + `--confirm-purge`, tombstones eligible superseded/stale records atomically, never current/referenced/settings/roots/audit |
 | `eis consent list` / `grant` / `revoke` | Manages durable provider consent |
 | `eis audit verify` | Verifies the audit chain without printing payloads |
 | `eis privacy-check` | Scans candidate repository files for private paths, runtime data and secret-shaped values |
@@ -221,6 +222,7 @@ Secrets do not belong in configuration files. Provider keys come from environmen
 | M2 manifest parser | Implemented: narrow allowlist (`package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`), safe-access reads, strict caps/decoding, validated dependency summaries and content hashes; no execution/network |
 | M2 settings/snapshot persistence | Implemented (migration 0011): validated labels/exclusions, append-only snapshots with provenance/hashes, one current per project, stale without deletion on config/root changes, transactional audit events; CLI counts/hashes only |
 | M2 durable profiles | Implemented (migration 0012): deterministic profiles derived solely from stored snapshots, immutable content, one current per project, partial/low-confidence for truncated sources, stale propagation without deletion; CLI summary-first, `--evidence` opt-in |
+| M2 retention | Implemented (migration 0013): explicit preview/purge with tombstones, current/reference protection, one atomic audit event, settings/roots/audit untouched; purged bodies unrecoverable without backup |
 | Authenticated project APIs, bootstrap and SSE | Planned (M1+/M10) |
 | Dashboard and IDE integration | Planned (M10) |
 

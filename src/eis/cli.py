@@ -101,6 +101,10 @@ project_app = typer.Typer(
 )
 profile_app = typer.Typer(no_args_is_help=True, help="Derive and inspect durable project profiles.")
 project_app.add_typer(profile_app, name="profile")
+retention_app = typer.Typer(
+    no_args_is_help=True, help="Preview or explicitly purge eligible scan history."
+)
+project_app.add_typer(retention_app, name="retention")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
 app.add_typer(audit_app, name="audit")
@@ -974,6 +978,58 @@ def project_profile_list(
             f"stale_reason={profile.stale_reason or 'none'} "
             f"profile_hash={profile.profile_hash}"
         )
+
+
+@retention_app.command("preview")
+def project_retention_preview(
+    project_id: str = typer.Argument(...),
+    older_than_days: int = typer.Option(..., min=1, max=36_500),
+) -> None:
+    """Report purge eligibility counts only; makes no changes."""
+    cutoff_ms = int(datetime.now(UTC).timestamp() * 1000) - older_than_days * 86_400_000
+    try:
+        preview = _scan_store().preview_retention(project_id, cutoff_ms)
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={preview.project_id} cutoff_ms={preview.cutoff_ms} "
+        f"eligible_snapshots={preview.eligible_snapshots} "
+        f"eligible_profiles={preview.eligible_profiles} "
+        f"protected_snapshots={preview.protected_snapshots} "
+        f"protected_profiles={preview.protected_profiles} "
+        f"oldest_snapshot_completed_ms={preview.oldest_snapshot_completed_ms or 'none'} "
+        f"newest_snapshot_completed_ms={preview.newest_snapshot_completed_ms or 'none'} "
+        f"oldest_profile_created_ms={preview.oldest_profile_created_ms or 'none'} "
+        f"newest_profile_created_ms={preview.newest_profile_created_ms or 'none'}"
+    )
+
+
+@retention_app.command("purge")
+def project_retention_purge(
+    project_id: str = typer.Argument(...),
+    older_than_days: int = typer.Option(..., min=1, max=36_500),
+    confirm_purge: bool = typer.Option(False, "--confirm-purge"),
+) -> None:
+    """Explicitly purge eligible superseded/stale records with tombstones."""
+    if not confirm_purge:
+        typer.echo("project_error: confirmation_required", err=True)
+        raise typer.Exit(1)
+    cutoff_ms = int(datetime.now(UTC).timestamp() * 1000) - older_than_days * 86_400_000
+    try:
+        result = _scan_store().purge_retention(project_id, cutoff_ms, actor="user")
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={result.project_id} batch_id={result.batch_id} "
+        f"cutoff_ms={result.cutoff_ms} purged_at_ms={result.purged_at_ms} "
+        f"purged_snapshots={result.purged_snapshots} "
+        f"purged_profiles={result.purged_profiles}"
+    )
 
 
 @task_app.command("submit")

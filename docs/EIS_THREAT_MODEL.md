@@ -104,6 +104,8 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 stale evidence reuse | Removed/replaced root or changed config presented as current | Settings change and root removal mark stale atomically; reads reconcile current snapshots; stale rows remain visible history, never resurfaced as current |
 | M2 persisted leakage | Labels, exclusions, contents or roots leak via audit/CLI | Audit payloads carry counts/hashes only; CLI prints counts/hashes/status; summaries exclude source/raw text/scripts/URLs/absolute roots |
 | M2 profile tampering/stale reuse | Profile rewritten or stale profile presented as current | Trigger-immutable content, lifecycle-only transitions, one-current partial index; snapshot/settings/root reconciliation marks stale before reads; audit events in the same transactions |
+| M2 retention overreach | Purge deletes current/referenced records or unrelated data | Explicit project+cutoff+confirmation; current and reference-protected rows excluded in app logic and by conditional triggers; settings/roots/audit/other projects untouched |
+| M2 purge without provenance | Deleted history loses auditability | Permanent tombstones (IDs/hashes/status/timestamps/batch) plus one atomic audit event; bodies are unrecoverable from DB — backup required before purge |
 
 ### B3 — Model boundary
 

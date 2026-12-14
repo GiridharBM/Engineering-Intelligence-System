@@ -1245,6 +1245,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M2 seventh slice: explicit retention with tombstone purge)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md, the M2 roadmap, migrations 0011/0012, scan/profile stores and lifecycle triggers, audit transaction conventions and privacy/security docs. Added migration `0013_project_retention` only: permanent `project_retention_tombstones` plus conditional delete triggers replacing the unconditional snapshot/profile delete bans. Retention is opt-in and explicit per project/cutoff. Preview is read-only counts/age ranges with no writes, paths or content. Purge requires `--older-than-days` and `--confirm-purge` in the CLI; it deletes only unreferenced superseded/stale snapshots/profiles strictly older than the cutoff, inserts tombstones first, deletes profiles before their snapshots, and appends one `project_retention_purged` audit event in the same immediate transaction (audit failure rolls back tombstones and deletions). Current records, records referenced by retained provenance (`snapshot_id`/`superseded_by`), settings, roots, audit-chain events and unrelated projects are never deleted. Root removal is handled: stale history remains purgeable after removal while settings/tombstones/audit provenance survive. No scheduler or automatic purge exists.
+
+**Recovery:** purged summary/profile bodies are **not recoverable from the database**; tombstones + audit events retain only record IDs/hashes/statuses/timestamps/batch/cutoff/counts. Operators must back up before an explicit purge if recovery is required. Tombstone rows are themselves append-only (update/delete abort).
+
+**Tests:** `tests/test_project_retention.py` covers 0012→head migration, deterministic no-change preview, cutoff boundary (`< cutoff`), current-record protection, reference protection, eligible-pair purge with current/other-project preservation, root-removal purge keeping settings/tombstones, direct-delete/tombstone rejection, broken-chain and failing-sink rollback, restart persistence (new store reads), and CLI preview/unconfirmed/confirmed privacy (no roots, contents, paths or sentinels).
+
+**Verify (local):** focused `tests/test_project_retention.py` → **9 passed**; full `pytest -q` → **474 passed, 8 skipped** (POSIX-only `openat`, five case-sensitive-FS tests, gated 50k benchmark, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 122 files; `mypy src` → 70 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0013 asserted); Markdown links 44 files / 302 links / 0 broken.
+
+**Remaining M2:** incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. Tombstone compaction/retention-of-tombstones is a future explicit decision. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M2 sixth slice: durable profiles from snapshots)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

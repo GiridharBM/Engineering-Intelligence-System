@@ -98,7 +98,7 @@ def test_migration_upgrade_from_0011_preserves_snapshot_history(tmp_path: Path) 
 
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0012_project_profiles"
+            "0013_project_retention"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM project_profiles").fetchone()[0] == 0
@@ -106,7 +106,7 @@ def test_migration_upgrade_from_0011_preserves_snapshot_history(tmp_path: Path) 
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-    assert {"project_profiles_no_delete", "project_profiles_lifecycle"} <= triggers
+    assert {"project_profiles_retention_delete", "project_profiles_lifecycle"} <= triggers
 
 
 def test_derivation_is_deterministic_idempotent_and_bound(tmp_path: Path) -> None:

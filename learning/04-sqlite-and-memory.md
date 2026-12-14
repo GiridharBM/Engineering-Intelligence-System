@@ -167,6 +167,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M2 manifest parser | Normalized summaries for seven allowlisted filenames; safe-access reads under strict caps; no execution/network |
 | M2 settings/snapshot persistence | Migration 0011: `project_scan_settings` (versioned labels/exclusions) + append-only `project_snapshots` (provenance/hashes/summaries, one current per project, lifecycle triggers); stale history preserved on config/root changes |
 | M2 durable profiles | Migration 0012: immutable `project_profiles` derived from stored snapshots (deterministic hash, bounded normalized fields/evidence, completeness/confidence); lifecycle-only transitions, one current per project, stale propagation without deletion |
+| M2 retention tombstones | Migration 0013: permanent `project_retention_tombstones` + conditional delete triggers; purge deletes only unreferenced superseded/stale rows atomically with audit, preserving tombstone/audit provenance; bodies unrecoverable without backup |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |
