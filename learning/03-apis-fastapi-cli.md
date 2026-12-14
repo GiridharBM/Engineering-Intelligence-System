@@ -209,7 +209,7 @@ Secrets do not belong in configuration files. Provider keys come from environmen
 | Authenticated approval decision/execute + pending review + audit-verification routes | Implemented (M1 subset); digest-bound, fail-closed, retry recovers from durable `execution_runs` without repeating a write; route-level tests in `tests/test_api_approvals.py` |
 | Authenticated task cancellation + human-review continuation | `POST /api/v1/tasks/{id}/cancel`, `POST /api/v1/tasks/{id}/review/continue`; strict schema + policy; `tests/test_task_cancellation_review.py` |
 | Authenticated audit-event browsing | `GET /api/v1/audit/events`; bounded metadata-only pages, signed stable cursor, integrity status; `tests/test_api_audit_events.py` |
-| M2 bounded project scan | Implemented: registry-only root resolution, symlink/junction skipping, exclusions, file/depth/byte/per-directory limits, case-collision reporting and content-free summary; profiles/snapshots remain planned |
+| M2 bounded project scan | Implemented: registry-only root resolution, symlink/junction skipping, exclusions, file/depth/byte/per-directory limits, file/directory case-collision reporting and content-free summary; profiles/snapshots remain planned |
 | Authenticated project APIs, bootstrap and SSE | Planned (M1+/M10) |
 | Dashboard and IDE integration | Planned (M10) |
 

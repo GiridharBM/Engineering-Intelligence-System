@@ -86,7 +86,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Symlink/junction escape | Repo contains link to `<user-home>` | Reject link/reparse components instead of following them |
 | TOCTOU | Path swapped between check and read | POSIX descriptor walk with `O_NOFOLLOW`; Windows opened-handle identity comparison and post-read re-check |
 | Root substitution | Registered directory replaced or moved after registration | Canonical path plus filesystem identity check on every access; fail closed |
-| Case collision (Windows) | `Secrets.txt` vs `secrets.txt` | Case-insensitive normalisation for containment; walker reports case-fold collision groups instead of merging them |
+| Case collision (Windows) | `Secrets.txt` vs `secrets.txt` | Case-insensitive normalisation for containment; walker reports file/directory case-fold collision groups instead of merging them |
 | UNC/device path | `<device-path>` (for example a global-root device prefix) | Reject non-drive, non-relative paths; allowlist prefixes |
 | Mass exfiltration | Recursive read of all projects | Per-task read budget, project scope binding |
 | M2 walker escape | Registered repo contains a directory link to an outside tree | Walker uses `safe_access.list_directory`; links/reparse points skipped; root identity verified before and after; no absolute path input |
