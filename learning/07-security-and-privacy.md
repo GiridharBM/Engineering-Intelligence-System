@@ -126,6 +126,8 @@ The detector (`eis project detect <id>`) consumes only admitted walker paths. La
 
 The manifest parser (`eis project manifests <id>`) opens only walker-admitted allowlisted names through `safe_access.read_file`: `package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`. Per-file/total/count/time/dependency caps, duplicate-key rejection, depth limits and strict decoding fail closed with content-free codes. Standard JSON/TOML parsers and strict line subsets extract only validated dependency names/versions; scripts, URLs, raw text and absolute paths are never returned. A listed dependency is declared evidence only — not proof of installation, resolution or reproducibility.
 
+Persisted M2 settings/snapshots (migration 0011) store validated labels/exclusions and bounded content-free scan summaries with provenance hashes — never source contents, raw manifests, scripts, absolute roots or credentials. Snapshot content is trigger-immutable and append-only; only `current -> superseded/stale` lifecycle transitions are allowed. Settings changes, root removal and detected root replacement mark the current snapshot stale in the same audit transaction; history is preserved. Audit payloads and CLI output carry counts/hashes/status only, never setting values.
+
 The current privacy guard is a **repository** boundary, not a runtime file-access boundary. It scans tracked and untracked candidate files for private path patterns. The runtime path guard covers the four read-only tools described below plus the M2 metadata walker.
 
 ## Redaction

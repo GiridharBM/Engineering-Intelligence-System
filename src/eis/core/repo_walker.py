@@ -23,6 +23,7 @@ from typing import Literal
 from eis.core.project_roots import ProjectRootRecord, ProjectRootRepository
 from eis.core.safe_access import SafeAccessError, list_directory, verify_root
 
+WALKER_VERSION = "repo-walker-v1"
 MAX_WALK_FILES = 100_000
 MAX_WALK_DEPTH = 128
 MAX_WALK_BYTES = 8 * 1024 * 1024 * 1024

@@ -91,7 +91,9 @@ Implemented in migration `0005_project_roots` as the M1 minimal durable root reg
 
 The M2 project-registry design adds labels, exclusions, scan timestamps and nested projects. That expansion must use a new migration and preserve existing registrations; it must not assume this minimal shape. Registration and removal are explicit local-user actions; no migration backfills roots from session project IDs.
 
-**M2 walker, Git-metadata, detector and manifest-parser slices (2026-11-27): no schema change.** `eis project scan`, `eis.core.repo_walker`, `eis project git`, `eis.core.git_metadata`, `eis project detect`, `eis.core.repo_detector`, `eis project manifests` and `eis.core.repo_manifests` use per-invocation limits and return in-memory, content-free metadata. They do not persist scan results, Git metadata, detections, parsed manifests, source contents, labels, exclusions or snapshots. Persisted project labels/exclusions, scan timestamps and the snapshot/profile model remain later M2 migrations; `0005_project_roots` is unchanged.
+**M2 walker, Git-metadata, detector and manifest-parser slices (2026-11-27): no schema change.** `eis project scan`, `eis.core.repo_walker`, `eis project git`, `eis.core.git_metadata`, `eis project detect`, `eis.core.repo_detector`, `eis project manifests` and `eis.core.repo_manifests` use per-invocation limits and return in-memory, content-free metadata. They do not persist scan results, Git metadata, detections, parsed manifests or source contents.
+
+**M2 settings/snapshot persistence (migration `0011_project_scan_history`).** `project_scan_settings(project_id PK, labels_json, exclusions_json, version, created_at, updated_at)` stores validated labels/exclusions (versions start at 1 and increment only on change). `project_snapshots(id PK, project_id, root_sha256, root_identity, status, is_current, created_at, completed_at, walker_version, detector_version, parser_version, config_hash, summary_json, summary_hash, truncated, limit_reason, stale_reason, superseded_by)` is append-only: deletes abort, content columns are trigger-immutable, and only `current -> superseded` / `current -> stale` lifecycle transitions are allowed. A partial unique index allows at most one current snapshot per project. `project_id` intentionally has no FK to `project_roots`: registry removal must preserve history and mark the current snapshot stale (`root_removed`) instead of deleting it. Settings/configuration changes similarly mark current stale (`configuration_changed`); reads reconcile missing/unavailable/replaced roots. Retention/purge policy remains later M2 work; this migration never deletes history. `0005_project_roots` is unchanged; the planned `projects`/`project_dependencies` shapes below remain future work.
 
 ### `projects`
 
@@ -115,20 +117,25 @@ Unique: `(root_id, relative_path)`.
 
 ### `project_snapshots`
 
+Implemented in migration `0011_project_scan_history` as append-only scan history (not a persisted profile):
+
 | Column | Type | Constraints |
 |---|---|---|
-| `id` | TEXT | PK |
-| `project_id` | TEXT | FK projects(id) ON DELETE RESTRICT |
-| `commit_sha` | TEXT | NULL |
-| `branch` | TEXT | NULL |
-| `dirty` | INTEGER | NOT NULL DEFAULT 0 |
-| `profile_json` | TEXT | NOT NULL, json_valid |
-| `profile_version` | INTEGER | NOT NULL |
-| `evidence_json` | TEXT | NOT NULL, json_valid (path + hash + confidence) |
-| `captured_at` | INTEGER | NOT NULL |
-| `is_current` | INTEGER | NOT NULL DEFAULT 1 |
+| `id` | TEXT | PK, `scan_<32 hex>` |
+| `project_id` | TEXT | NOT NULL, no FK (history survives root removal) |
+| `root_sha256` / `root_identity` | TEXT | NOT NULL, 64 lowercase hex |
+| `status` | TEXT | `current` / `superseded` / `stale` |
+| `is_current` | INTEGER | 0/1, consistent with status |
+| `created_at` / `completed_at` | INTEGER | NOT NULL, completed ≥ created |
+| `walker_version` / `detector_version` / `parser_version` | TEXT | NOT NULL, bounded |
+| `config_hash` / `summary_hash` | TEXT | NOT NULL, 64 lowercase hex |
+| `summary_json` | TEXT | NOT NULL, json_valid ≤262144 bytes (bounded content-free summary) |
+| `truncated` | INTEGER | 0/1 |
+| `limit_reason` | TEXT | NULL or bounded reason enum |
+| `stale_reason` | TEXT | NULL unless stale: `root_removed`/`root_unavailable`/`root_replaced`/`configuration_changed` |
+| `superseded_by` | TEXT | NULL unless superseded |
 
-Partial unique index: one `is_current=1` per project.
+Partial unique index: at most one `is_current=1` per project. Delete/immutable-content triggers enforce append-only history; only lifecycle transitions are allowed. Future profile/commit/branch fields are not stored by this slice.
 
 ### `project_dependencies`
 

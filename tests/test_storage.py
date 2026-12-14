@@ -102,6 +102,8 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "sessions",
             "tasks",
             "project_roots",
+            "project_scan_settings",
+            "project_snapshots",
             "task_plans",
             "task_plan_steps",
         } <= tables
@@ -130,9 +132,11 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "task_plan_steps_status_transition",
             "task_plan_step_arguments_immutable",
             "task_plan_step_attempt_guard",
+            "project_snapshots_no_delete",
+            "project_snapshots_lifecycle",
         } <= triggers
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version[0] == "0010_approval_execution_recovery"
+        assert version[0] == "0011_project_scan_history"
         columns = {row[1] for row in connection.execute("PRAGMA table_info(task_plan_steps)")}
         assert {"arguments_json", "attempt_count"} <= columns
 

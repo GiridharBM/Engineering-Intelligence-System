@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 from eis.core.project_roots import ProjectRootRecord, ProjectRootRepository
-from eis.core.repo_walker import WalkConfig, WalkError, walk_project
+from eis.core.repo_walker import WalkConfig, WalkError, WalkResult, walk_project
 from eis.core.safe_access import SafeAccessError, read_file, verify_root
 
 PARSER_VERSION = "manifest-parse-v1"
@@ -163,11 +163,20 @@ def parse_project_manifests(
     parser_config: ManifestParserConfig | None = None,
 ) -> ManifestParseResult:
     """Parse allowlisted manifests admitted by one registered project's walk."""
-    config = parser_config or ManifestParserConfig()
     record = repository.get(project_id)
     if record is None:
         raise WalkError("project_unavailable")
     walk = walk_project(repository, project_id, walk_config)
+    return parse_walk_manifests(record, walk, parser_config)
+
+
+def parse_walk_manifests(
+    record: ProjectRootRecord,
+    walk: WalkResult,
+    parser_config: ManifestParserConfig | None = None,
+) -> ManifestParseResult:
+    """Parse allowlisted entries from an existing bounded walk result."""
+    config = parser_config or ManifestParserConfig()
     _verify(record)
 
     typed_candidates = [
@@ -252,7 +261,7 @@ def parse_project_manifests(
     manifests.sort(key=lambda item: (item.path.casefold(), item.path))
     issues.sort(key=lambda item: (item.path.casefold(), item.path))
     return ManifestParseResult(
-        project_id=project_id,
+        project_id=walk.project_id,
         parser_version=PARSER_VERSION,
         manifests=tuple(manifests),
         issues=tuple(issues),

@@ -105,6 +105,45 @@ class ProjectRootStore:
             if row is None:
                 return False
             record = _from_row(row)
+            has_snapshots = connection.execute(
+                """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'project_snapshots'
+                """
+            ).fetchone()
+            if has_snapshots is not None:
+                current = connection.execute(
+                    """
+                    SELECT id FROM project_snapshots
+                    WHERE project_id = ? AND is_current = 1
+                    """,
+                    (project_id,),
+                ).fetchone()
+                if current is not None:
+                    scan_id = str(current["id"])
+                    connection.execute(
+                        """
+                        UPDATE project_snapshots
+                        SET status = 'stale', is_current = 0,
+                            stale_reason = 'root_removed', superseded_by = NULL
+                        WHERE id = ?
+                        """,
+                        (scan_id,),
+                    )
+                    self._chain.append_in(
+                        connection,
+                        event_type="project_scan_snapshot_stale",
+                        actor=actor,
+                        subject_type="project_scan_snapshot",
+                        subject_id=scan_id,
+                        decision="stale",
+                        occurred_at_ms=now,
+                        payload={
+                            "project_id": project_id,
+                            "reason": "root_removed",
+                            "scan_id": scan_id,
+                        },
+                    )
             connection.execute("DELETE FROM project_roots WHERE project_id = ?", (project_id,))
             self._chain.append_in(
                 connection,

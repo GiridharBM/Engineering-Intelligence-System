@@ -147,6 +147,8 @@ Current commands:
 | `eis project git <id>` | Bounded read-only Git metadata for one registered root; repository kind, validated branch, current commit and aggregate working-tree counts only; no remotes, commit messages, filenames or roots printed |
 | `eis project detect <id>` | Bounded filename heuristics for one registered root; CLI prints detection counts/rules/confidence only (core results carry relative evidence paths); no contents or roots |
 | `eis project manifests <id>` | Bounded summaries for allowlisted manifests/lockfiles only; CLI prints format/counts/fields/declared version/hash, never raw text, scripts, URLs, evidence paths or roots |
+| `eis project labels <id>` / `exclusions <id>` | Replace or show counts/versions for persisted settings; values are never printed by default |
+| `eis project scans <id>` | List append-only snapshot history newest-first (status/hashes/truncation only); `eis project scan` records each new snapshot |
 | `eis consent list` / `grant` / `revoke` | Manages durable provider consent |
 | `eis audit verify` | Verifies the audit chain without printing payloads |
 | `eis privacy-check` | Scans candidate repository files for private paths, runtime data and secret-shaped values |
@@ -215,7 +217,8 @@ Secrets do not belong in configuration files. Provider keys come from environmen
 | M2 bounded project scan | Implemented: registry-only root resolution, symlink/junction skipping, exclusions, file/depth/byte/per-directory limits, file/directory case-collision reporting and content-free summary; profiles/snapshots remain planned |
 | M2 Git metadata adapter | Implemented: fixed no-shell Git argv, scrubbed environment, overall timeout/output caps, strict decoding, root re-verification; repository/worktree/bare classification and aggregate counts only; no remotes/messages/filenames |
 | M2 filename detector | Implemented: admitted walker paths only, extension/manifest-filename rules, relative evidence, confidence/rule IDs, explicit truncation and case-collision propagation; heuristics only, no content reads |
-| M2 manifest parser | Implemented: narrow allowlist (`package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`), safe-access reads, strict caps/decoding, validated dependency summaries and content hashes; no execution/network/persistence |
+| M2 manifest parser | Implemented: narrow allowlist (`package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`), safe-access reads, strict caps/decoding, validated dependency summaries and content hashes; no execution/network |
+| M2 settings/snapshot persistence | Implemented (migration 0011): validated labels/exclusions, append-only snapshots with provenance/hashes, one current per project, stale without deletion on config/root changes, transactional audit events; CLI counts/hashes only |
 | Authenticated project APIs, bootstrap and SSE | Planned (M1+/M10) |
 | Dashboard and IDE integration | Planned (M10) |
 

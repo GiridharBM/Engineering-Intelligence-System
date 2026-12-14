@@ -65,6 +65,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-052 | Bounded read-only Git metadata adapter for M2 | Accepted |
 | ADR-053 | Evidence-based M2 filename detector | Accepted |
 | ADR-054 | Bounded M2 manifest parser allowlist | Accepted |
+| ADR-055 | Persisted M2 scan settings and snapshot history | Accepted |
 
 ---
 
@@ -730,6 +731,26 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Do not add a migration or persist parsed results in this slice.
 
 **Consequences.** M2 can consume normalized dependency evidence without broadening file access or executing project tooling. A dependency appearing in a manifest does not prove it is installed, resolved or reproducible. Malformed or unsupported files produce per-file issues while other admitted manifests may still parse; a replaced root fails the whole operation through the walker/safe-access path. Additional formats require a new explicit allowlist decision and tests. M2 is not complete.
+
+---
+
+## ADR-055 — Persisted M2 scan settings and snapshot history
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** The walker, Git adapter, detector and manifest parser return in-memory results. M2 profiles need durable per-project labels/exclusions, scan timestamps/provenance and append-only history without storing source contents, raw manifests or absolute paths. Registry rows are deleted on explicit root removal, so snapshot history must survive that lifecycle event as stale evidence rather than being cascade-deleted.
+
+**Decision.**
+- Add migration `0011_project_scan_history` with `project_scan_settings` and `project_snapshots`; never edit older migrations. Settings store validated labels/exclusions JSON, a monotonic version and timestamps per project ID. Snapshots store scan ID, project ID, root SHA/identity hashes, lifecycle status, creation/completion timestamps, walker/detector/parser versions, configuration hash, bounded content-free summary JSON, summary hash and truncation/limit state.
+- Validate project IDs through the existing resource contract. Labels are capped (20 × 64 chars, safe character set); exclusions are capped (100 × 256 chars, relative POSIX globs without traversal/absolute/backslash/control characters). Values are deduplicated case-insensitively and stored sorted. Errors are stable codes and never echo values.
+- `eis project scan` is now the explicit snapshot operation: it merges persisted exclusions with invocation patterns, runs one walker result through detector and parser, computes a configuration hash from settings/version and effective configs, and records one snapshot. No scheduler, background rescan or network activity is introduced.
+- Snapshot writes are transactional with audit-chain events (`project_scan_snapshot_created` and, when applicable, `project_scan_snapshot_superseded`). Settings updates are transactional with `project_scan_settings_updated`. Audit failure rolls back the whole write.
+- History is append-only at the DB level: snapshot content columns are immutable by trigger; deletes abort; the only updates allowed are `current -> superseded` (with `superseded_by`) and `current -> stale` (with a reason). A partial unique index permits at most one current snapshot per project.
+- Stale semantics: changing labels/exclusions marks the current snapshot stale (`configuration_changed`); registry removal marks it stale (`root_removed`) in the same transaction as the removal audit event; listing/reading reconciles a missing, unavailable or replaced root (`root_removed`/`root_unavailable`/`root_replaced`) before returning history. Stale rows remain queryable history and are never rewritten to current or deleted.
+- Summaries are bounded normalized outputs only (counts, detection/manifest summaries, relative manifest provenance and issue codes). They contain no source contents, raw manifest text, scripts, absolute roots, remote URLs or credentials. The CLI prints counts/versions/hashes and scan lifecycle fields, never setting values or absolute roots.
+- Expose narrow CLI operations: `project labels`, `project exclusions`, `project scans`, and snapshot recording through `project scan`. No project API route is added in this slice.
+
+**Consequences.** M2 can retain settings and scan provenance across restarts while preserving the append-only audit model. Root removal no longer erases scan history. Settings rows for a removed root remain stored but cannot be updated until the same project is registered again; snapshot listing still works and reconciles stale state. Incremental rescans, snapshot retention/purge policy, profile derivation and a project API remain later M2 work. M2 is not complete.
 
 ---
 
