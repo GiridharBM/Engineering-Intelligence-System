@@ -93,7 +93,7 @@ def test_migration_upgrade_from_0010_preserves_roots_and_adds_history(tmp_path: 
 
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0011_project_scan_history"
+            "0012_project_profiles"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM project_scan_settings").fetchone()[0] == 0
@@ -185,7 +185,7 @@ def test_snapshot_creation_provenance_order_truncation_and_restart(tmp_path: Pat
         "truncated": False,
     }
     assert snapshot.summary["detections"]  # type: ignore[truthy-bool]
-    assert all("evidence_paths" not in item for item in snapshot.summary["detections"])  # type: ignore[union-attr]
+    assert all(len(item["evidence_paths"]) <= 10 for item in snapshot.summary["detections"])  # type: ignore[union-attr]
     assert snapshot.summary["manifests"]  # type: ignore[truthy-bool]
     assert CONTENT_SENTINEL not in repr(snapshot.summary)
     assert SENTINEL not in repr(snapshot.summary)

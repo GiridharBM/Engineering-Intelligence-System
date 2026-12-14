@@ -135,7 +135,9 @@ Implemented in migration `0011_project_scan_history` as append-only scan history
 | `stale_reason` | TEXT | NULL unless stale: `root_removed`/`root_unavailable`/`root_replaced`/`configuration_changed` |
 | `superseded_by` | TEXT | NULL unless superseded |
 
-Partial unique index: at most one `is_current=1` per project. Delete/immutable-content triggers enforce append-only history; only lifecycle transitions are allowed. Future profile/commit/branch fields are not stored by this slice.
+Partial unique index: at most one `is_current=1` per project. Delete/immutable-content triggers enforce append-only history; only lifecycle transitions are allowed.
+
+`project_profiles` (migration `0012_project_profiles`) stores one immutable derived profile per snapshot binding: `id` (`prof_<32 hex>`, derived from `profile_hash`), `project_id`, `snapshot_id`, root/config/summary hashes, component versions, `profile_hash` (UNIQUE), bounded `profile_json`, lifecycle `status`/`is_current`, `completeness` (`complete`/`partial`), `confidence` (`low`/`medium`/`high`), `truncated`, `limit_reason`, `stale_reason` (including `snapshot_superseded`/`snapshot_stale`), `superseded_by` and `created_at`. Deletes abort and content columns are trigger-immutable; only `current -> superseded/stale` transitions are allowed, with at most one current profile per project. Partial/truncated source scans produce partial, low-confidence profiles. No retention/purge job exists yet; history is preserved until a later explicit policy. Future commit/branch profile fields are not stored by this slice.
 
 ### `project_dependencies`
 

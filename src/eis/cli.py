@@ -45,7 +45,13 @@ from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
-from eis.core.project_scans import ProjectScanError, create_project_scan_snapshot
+from eis.core.project_scans import (
+    PROFILE_VERSION,
+    ProjectScanError,
+    ScanProfile,
+    create_project_scan_snapshot,
+    derive_project_profile,
+)
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
 from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
@@ -93,6 +99,8 @@ project_app = typer.Typer(
     no_args_is_help=True,
     help="Register, inspect and scan explicit local project roots.",
 )
+profile_app = typer.Typer(no_args_is_help=True, help="Derive and inspect durable project profiles.")
+project_app.add_typer(profile_app, name="profile")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
 app.add_typer(audit_app, name="audit")
@@ -849,6 +857,122 @@ def project_scans(
             f"stale_reason={snapshot.stale_reason or 'none'} "
             f"summary_hash={snapshot.summary_hash} "
             f"config_hash={snapshot.config_hash}"
+        )
+
+
+def _echo_profile(profile: ScanProfile, *, show_evidence: bool) -> None:
+    detections = 0
+    for key in ("build_systems", "frameworks", "languages"):
+        value = profile.profile.get(key)
+        if isinstance(value, list):
+            detections += len(value)
+    dependencies = profile.profile.get("dependencies")
+    dependency_count = len(dependencies) if isinstance(dependencies, list) else 0
+    typer.echo(
+        f"project_id={profile.project_id} profile_id={profile.profile_id} "
+        f"snapshot_id={profile.snapshot_id} status={profile.status} "
+        f"completeness={profile.completeness} confidence={profile.confidence} "
+        f"truncated={str(profile.truncated).lower()} "
+        f"limit_reason={profile.limit_reason or 'none'} "
+        f"stale_reason={profile.stale_reason or 'none'} "
+        f"detections={detections} dependencies={dependency_count} "
+        f"profile_hash={profile.profile_hash}"
+    )
+    if not show_evidence:
+        return
+    evidence: list[str] = []
+    for key in ("build_systems", "frameworks", "languages"):
+        items = profile.profile.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict):
+                raw_paths = item.get("evidence_paths")
+                if isinstance(raw_paths, list):
+                    evidence.extend(str(path) for path in raw_paths)
+    if isinstance(dependencies, list):
+        for dependency in dependencies:
+            if isinstance(dependency, dict) and isinstance(dependency.get("manifest_path"), str):
+                evidence.append(str(dependency["manifest_path"]))
+    unique = sorted(set(evidence), key=lambda path: (path.casefold(), path))
+    for path in unique[:100]:
+        typer.echo(f"evidence path={path}")
+    if len(unique) > 100:
+        typer.echo("evidence_truncated=true")
+
+
+@profile_app.command("derive")
+def project_profile_derive(
+    project_id: str = typer.Argument(...),
+    snapshot_id: str | None = typer.Option(None, "--snapshot-id"),
+    evidence: bool = typer.Option(False, "--evidence"),
+) -> None:
+    """Derive a durable profile from a completed snapshot without rescanning."""
+    try:
+        profile = derive_project_profile(
+            _scan_store(),
+            project_id,
+            snapshot_id=snapshot_id,
+            actor="user",
+        )
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"profile_version={PROFILE_VERSION}")
+    _echo_profile(profile, show_evidence=evidence)
+
+
+@profile_app.command("show")
+def project_profile_show(
+    project_id: str = typer.Argument(...),
+    profile_id: str | None = typer.Option(None, "--profile-id"),
+    evidence: bool = typer.Option(False, "--evidence"),
+) -> None:
+    """Show the current profile or one profile by ID without rescanning."""
+    try:
+        store = _scan_store()
+        profile = (
+            store.get_profile(profile_id, actor="user")
+            if profile_id is not None
+            else store.get_current_profile(project_id, actor="user")
+        )
+        if profile.project_id != project_id:
+            raise ProjectScanError("profile_not_found")
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"profile_version={PROFILE_VERSION}")
+    _echo_profile(profile, show_evidence=evidence)
+
+
+@profile_app.command("list")
+def project_profile_list(
+    project_id: str = typer.Argument(...),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List durable profiles newest-first without roots or contents."""
+    try:
+        profiles = _scan_store().list_profiles(project_id, limit=limit, actor="user")
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    for profile in profiles:
+        typer.echo(
+            f"profile_id={profile.profile_id} snapshot_id={profile.snapshot_id} "
+            f"status={profile.status} completeness={profile.completeness} "
+            f"confidence={profile.confidence} "
+            f"created_at_ms={profile.created_at_ms} "
+            f"stale_reason={profile.stale_reason or 'none'} "
+            f"profile_hash={profile.profile_hash}"
         )
 
 

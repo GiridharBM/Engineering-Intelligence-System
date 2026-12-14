@@ -162,6 +162,12 @@ Migration `0011_project_scan_history` adds per-project settings (validated label
 
 Settings updates, snapshot creation/supersession and stale transitions write content-free audit-chain events in the same immediate transactions and fail closed on audit failure. Changing settings marks the current snapshot stale (`configuration_changed`); root removal marks it stale (`root_removed`) atomically; listing/reading reconciles missing/unavailable/replaced roots. Summaries contain counts, detection/manifest summaries and relative manifest provenance only — no source contents, raw manifests, scripts, absolute roots, remote URLs or credentials. Labels/exclusions are stored as user data but audit payloads and default CLI output contain counts/versions/hashes, never values. Retention/purge policy for snapshots remains later M2 work; history is never silently deleted by this slice.
 
+### 7.6 M2 durable profiles
+
+Profiles are derived only from stored snapshot summaries — profile reads never rescan or reread project files. Each profile binds project/snapshot IDs, root/config/summary hashes and component versions to a deterministic profile hash, and stores only validated normalized fields, bounded relative evidence paths and content-free hashes. Profile rows are trigger-immutable and append-only for content; only lifecycle transitions (`current -> superseded/stale`) are allowed, with at most one current profile per project.
+
+A truncated/incomplete source scan yields a `partial`, low-confidence profile, never a complete claim. Snapshot supersession, settings/configuration changes and root removal/replacement mark profiles stale in the same audit transactions as the underlying change; reads reconcile the current profile before returning it. Audit payloads and default CLI output contain hashes/status/counts only; evidence paths print only with an explicit `--evidence` option and remain relative/bounded. Retention/purge policy remains later M2 work; this slice never deletes profile history.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.

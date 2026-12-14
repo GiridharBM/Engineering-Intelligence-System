@@ -128,6 +128,8 @@ The manifest parser (`eis project manifests <id>`) opens only walker-admitted al
 
 Persisted M2 settings/snapshots (migration 0011) store validated labels/exclusions and bounded content-free scan summaries with provenance hashes — never source contents, raw manifests, scripts, absolute roots or credentials. Snapshot content is trigger-immutable and append-only; only `current -> superseded/stale` lifecycle transitions are allowed. Settings changes, root removal and detected root replacement mark the current snapshot stale in the same audit transaction; history is preserved. Audit payloads and CLI output carry counts/hashes/status only, never setting values.
 
+Durable profiles (migration 0012) are derived only from stored snapshot summaries — reads never rescan or reread the project. Profile content is trigger-immutable with only lifecycle transitions (`current -> superseded/stale`), at most one current profile per project, and transactional audit events. Truncated sources yield partial, low-confidence profiles. Snapshot supersession, settings changes and root removal/replacement mark profiles stale without deleting history. Default CLI output carries hashes/status/counts only; evidence paths require `--evidence`.
+
 The current privacy guard is a **repository** boundary, not a runtime file-access boundary. It scans tracked and untracked candidate files for private path patterns. The runtime path guard covers the four read-only tools described below plus the M2 metadata walker.
 
 ## Redaction

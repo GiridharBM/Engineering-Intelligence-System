@@ -45,6 +45,10 @@ MAX_LABEL_CHARS = 64
 MAX_EXCLUSIONS = 100
 MAX_EXCLUSION_CHARS = 256
 MAX_SNAPSHOT_SUMMARY_BYTES = 262_144
+PROFILE_VERSION = "project-profile-v1"
+MAX_PROFILE_BYTES = 262_144
+MAX_PROFILE_DEPENDENCIES = 500
+MAX_PROFILE_EVIDENCE_PER_DETECTION = 10
 
 SnapshotStatus = Literal["current", "superseded", "stale"]
 StaleReason = Literal[
@@ -53,6 +57,16 @@ StaleReason = Literal[
     "root_replaced",
     "configuration_changed",
 ]
+ProfileStaleReason = Literal[
+    "root_removed",
+    "root_unavailable",
+    "root_replaced",
+    "configuration_changed",
+    "snapshot_superseded",
+    "snapshot_stale",
+]
+ProfileCompleteness = Literal["complete", "partial"]
+ProfileConfidence = Literal["low", "medium", "high"]
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -122,6 +136,52 @@ class CreatedProjectScan:
     manifest_result: ManifestParseResult
 
 
+@dataclass(frozen=True)
+class ScanProfile:
+    profile_id: str
+    project_id: str
+    snapshot_id: str
+    root_sha256: str
+    root_identity: str
+    config_hash: str
+    summary_hash: str
+    walker_version: str
+    detector_version: str
+    parser_version: str
+    profile_hash: str
+    profile: dict[str, object]
+    status: SnapshotStatus
+    is_current: bool
+    completeness: ProfileCompleteness
+    confidence: ProfileConfidence
+    truncated: bool
+    limit_reason: str | None
+    stale_reason: ProfileStaleReason | None
+    superseded_by: str | None
+    created_at_ms: int
+
+
+@dataclass(frozen=True)
+class ProfileDraft:
+    profile_id: str
+    profile_hash: str
+    project_id: str
+    snapshot_id: str
+    root_sha256: str
+    root_identity: str
+    config_hash: str
+    summary_hash: str
+    walker_version: str
+    detector_version: str
+    parser_version: str
+    profile: dict[str, object]
+    completeness: ProfileCompleteness
+    confidence: ProfileConfidence
+    truncated: bool
+    limit_reason: str | None
+    created_at_ms: int
+
+
 class ProjectScanSnapshotStore(Protocol):
     def get_settings(self, project_id: str) -> ProjectScanSettings: ...
 
@@ -131,6 +191,17 @@ class ProjectScanSnapshotStore(Protocol):
         *,
         actor: str = "user",
     ) -> ScanSnapshot: ...
+
+    def get_snapshot(self, scan_id: str, *, actor: str = "user") -> ScanSnapshot: ...
+
+    def get_current_snapshot(self, project_id: str, *, actor: str = "user") -> ScanSnapshot: ...
+
+    def record_profile(
+        self,
+        draft: ProfileDraft,
+        *,
+        actor: str = "user",
+    ) -> ScanProfile: ...
 
 
 def validate_project_id(project_id: str) -> str:
@@ -264,6 +335,7 @@ def create_project_scan_snapshot(
             {
                 "confidence": item.confidence,
                 "evidence_count": item.evidence_count,
+                "evidence_paths": list(item.evidence_paths[:10]),
                 "kind": item.kind,
                 "name": item.name,
                 "returned_evidence_paths": len(item.evidence_paths),
@@ -336,6 +408,251 @@ def create_project_scan_snapshot(
         walk_result=walk_result,
         detection_result=detection_result,
         manifest_result=manifest_result,
+    )
+
+
+def derive_project_profile(
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    *,
+    snapshot_id: str | None = None,
+    actor: str = "user",
+) -> ScanProfile:
+    """Derive one durable profile from a stored snapshot without rescanning."""
+    project_id = validate_project_id(project_id)
+    snapshot = (
+        scan_store.get_snapshot(snapshot_id, actor=actor)
+        if snapshot_id is not None
+        else scan_store.get_current_snapshot(project_id, actor=actor)
+    )
+    if snapshot.project_id != project_id:
+        raise ProjectScanError("snapshot_not_found")
+    draft = build_profile_draft(snapshot)
+    return scan_store.record_profile(draft, actor=actor)
+
+
+def build_profile_draft(
+    snapshot: ScanSnapshot,
+    *,
+    derived_at_ms: int | None = None,
+) -> ProfileDraft:
+    """Build a deterministic profile draft from one stored snapshot summary."""
+    summary = snapshot.summary
+    scan = _summary_mapping(summary.get("scan"))
+    detections = _summary_list(summary.get("detections"))
+    manifests = _summary_list(summary.get("manifests"))
+
+    grouped: dict[str, list[dict[str, object]]] = {
+        "build_systems": [],
+        "frameworks": [],
+        "languages": [],
+    }
+    truncated = bool(snapshot.truncated or scan.get("truncated") is True)
+    truncated = truncated or summary.get("parser_truncated") is True
+    for raw_detection in detections:
+        detection = _summary_mapping(raw_detection)
+        kind = detection.get("kind")
+        name = detection.get("name")
+        rule_id = detection.get("rule_id")
+        raw_confidence = detection.get("confidence")
+        evidence_count = detection.get("evidence_count")
+        evidence_paths = _evidence_paths(detection.get("evidence_paths"))
+        if (
+            kind not in {"language", "framework", "build_system"}
+            or not isinstance(name, str)
+            or not name
+            or len(name) > 128
+            or not isinstance(rule_id, str)
+            or not rule_id
+            or len(rule_id) > 128
+            or raw_confidence not in {"low", "medium", "high"}
+            or not isinstance(evidence_count, int)
+            or isinstance(evidence_count, bool)
+            or evidence_count < 0
+        ):
+            raise ProjectScanError("profile_invalid_source")
+        bucket = {
+            "language": "languages",
+            "framework": "frameworks",
+            "build_system": "build_systems",
+        }[str(kind)]
+        grouped[bucket].append(
+            {
+                "confidence": raw_confidence,
+                "evidence_count": evidence_count,
+                "evidence_paths": list(evidence_paths),
+                "name": name,
+                "rule_id": rule_id,
+                "truncated": bool(detection.get("truncated"))
+                or len(evidence_paths) < evidence_count,
+            }
+        )
+        if detection.get("truncated") is True or len(evidence_paths) < evidence_count:
+            truncated = True
+    for items in grouped.values():
+        items.sort(
+            key=lambda item: (
+                str(item["name"]).casefold(),
+                str(item["name"]),
+                str(item["rule_id"]),
+            )
+        )
+
+    dependencies: list[dict[str, object]] = []
+    for raw_manifest in manifests:
+        manifest = _summary_mapping(raw_manifest)
+        path = manifest.get("path")
+        fmt = manifest.get("format")
+        if not isinstance(path, str) or not _safe_relative_path(path):
+            raise ProjectScanError("profile_invalid_source")
+        if manifest.get("dependencies_truncated") is True:
+            truncated = True
+        for raw_dependency in _summary_list(manifest.get("dependencies")):
+            dependency = _summary_mapping(raw_dependency)
+            dep_name = dependency.get("name")
+            dep_version = dependency.get("version")
+            dep_kind = dependency.get("kind")
+            if (
+                not isinstance(dep_name, str)
+                or not dep_name
+                or len(dep_name) > 128
+                or any(character in dep_name for character in "\x00\r\n")
+                or (dep_version is not None and not isinstance(dep_version, str))
+                or (isinstance(dep_version, str) and len(dep_version) > 64)
+                or dep_kind not in {"runtime", "development", "build", "optional", "lock"}
+                or not isinstance(fmt, str)
+                or not fmt
+                or len(fmt) > 64
+            ):
+                raise ProjectScanError("profile_invalid_source")
+            dependencies.append(
+                {
+                    "kind": dep_kind,
+                    "manifest_format": fmt,
+                    "manifest_path": path,
+                    "name": dep_name,
+                    "version": dep_version,
+                }
+            )
+    dependencies.sort(
+        key=lambda item: (
+            str(item["manifest_path"]).casefold(),
+            str(item["manifest_path"]),
+            str(item["kind"]),
+            str(item["name"]).casefold(),
+            str(item["name"]),
+            str(item["version"] or ""),
+        )
+    )
+    dependencies_truncated = len(dependencies) > MAX_PROFILE_DEPENDENCIES
+    if dependencies_truncated:
+        truncated = True
+        dependencies = dependencies[:MAX_PROFILE_DEPENDENCIES]
+
+    completeness: ProfileCompleteness = "partial" if truncated else "complete"
+    confidence: ProfileConfidence
+    if truncated:
+        confidence = "low"
+    elif grouped["languages"] or grouped["frameworks"] or grouped["build_systems"] or manifests:
+        confidence = "high"
+    else:
+        confidence = "medium"
+    profile: dict[str, object] = {
+        "build_systems": grouped["build_systems"],
+        "case_collision_groups": summary.get("case_collision_groups", 0),
+        "dependencies": dependencies,
+        "frameworks": grouped["frameworks"],
+        "invalid_files": summary.get("invalid_files", 0),
+        "languages": grouped["languages"],
+        "scan": {
+            "directories": scan.get("directories", 0),
+            "excluded": scan.get("excluded", 0),
+            "file_count": scan.get("file_count", 0),
+            "limit_reason": scan.get("limit_reason"),
+            "total_bytes": scan.get("total_bytes", 0),
+            "truncated": bool(scan.get("truncated")),
+        },
+        "source": {
+            "limit_reason": snapshot.limit_reason,
+            "truncated": snapshot.truncated,
+        },
+        "unknown_files": summary.get("unknown_files", 0),
+    }
+    if len(canonical_json_bytes(profile)) > MAX_PROFILE_BYTES:
+        raise ProjectScanError("profile_too_large")
+    document: dict[str, object] = {
+        "completeness": completeness,
+        "confidence": confidence,
+        "config_hash": snapshot.config_hash,
+        "detector_version": snapshot.detector_version,
+        "fields": profile,
+        "parser_version": snapshot.parser_version,
+        "profile_version": PROFILE_VERSION,
+        "project_id": snapshot.project_id,
+        "root_identity": snapshot.root_identity,
+        "root_sha256": snapshot.root_sha256,
+        "snapshot_id": snapshot.scan_id,
+        "summary_hash": snapshot.summary_hash,
+        "walker_version": snapshot.walker_version,
+    }
+    profile_hash = hashlib.sha256(canonical_json_bytes(document)).hexdigest()
+    return ProfileDraft(
+        profile_id=f"prof_{profile_hash[:32]}",
+        profile_hash=profile_hash,
+        project_id=snapshot.project_id,
+        snapshot_id=snapshot.scan_id,
+        root_sha256=snapshot.root_sha256,
+        root_identity=snapshot.root_identity,
+        config_hash=snapshot.config_hash,
+        summary_hash=snapshot.summary_hash,
+        walker_version=snapshot.walker_version,
+        detector_version=snapshot.detector_version,
+        parser_version=snapshot.parser_version,
+        profile=profile,
+        completeness=completeness,
+        confidence=confidence,
+        truncated=truncated,
+        limit_reason=snapshot.limit_reason,
+        created_at_ms=_now_ms() if derived_at_ms is None else derived_at_ms,
+    )
+
+
+def _summary_mapping(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ProjectScanError("profile_invalid_source")
+    return {str(key): item for key, item in value.items()}
+
+
+def _summary_list(value: object) -> list[object]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ProjectScanError("profile_invalid_source")
+    return list(value)
+
+
+def _evidence_paths(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ProjectScanError("profile_invalid_source")
+    paths: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not _safe_relative_path(item):
+            raise ProjectScanError("profile_invalid_source")
+        paths.append(item)
+    return tuple(sorted(set(paths), key=lambda path: (path.casefold(), path)))
+
+
+def _safe_relative_path(path: str) -> bool:
+    return (
+        bool(path)
+        and not path.startswith(("/", "\\"))
+        and "\\" not in path
+        and "\x00" not in path
+        and "://" not in path
+        and not (len(path) > 1 and path[1] == ":")
+        and all(part not in {"", ".", ".."} for part in path.split("/"))
     )
 
 
