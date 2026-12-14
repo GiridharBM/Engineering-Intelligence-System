@@ -1136,3 +1136,23 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M2:** read-only Git adapter; language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M0.2 branch protection and real S3 Object Lock retention remain operator/admin requirements. Delegation is M5; SSE/dashboard is M10.
 
 **Hosted result (appended after push):** run `46015815846` for commit `188085d` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrix ran the case-collision test; Windows skipped it as designed; the gated 50k benchmark remained skipped in routine CI. No real credential, provider/AWS call or cloud resource was used.
+
+---
+
+## 2026-11-27 — OpenCode (M2 walker file+directory case collisions)
+
+**Status:** gap fixed and locally verified; hosted result appended after push
+
+**Context:** Codex review found `_case_collisions` received only admitted files, so case-fold collisions between directory paths were not reported. Read/rechecked the walker and tests. Registered-root resolution, safe-access semantics, exclusion behavior and file-content rules were not changed. No `.env` read, no file contents read, no live provider/AWS call.
+
+**Fix:** the walker now records each admitted directory relative path (queued within the depth limit, after name/exclusion filtering) alongside admitted file paths. `_case_collisions` accepts the combined paths and returns sorted case-fold groups; the root `""` is not a path, depth-skipped directories are not admitted, and colliding entries are never merged. Deterministic output, file-count/depth/byte/per-directory limits and exclusions are unchanged. A file and a directory whose names differ only by case are now reported as one group.
+
+**Tests:** added case-colliding directories with distinct files beneath (`Src/a.py` + `src/b.py`), a file/directory collision (`Thing` file + `thing/inside.py`), existing case-colliding files, and a pure deterministic-ordering test over reversed synthetic inputs. POSIX-only on-disk tests skip on case-insensitive filesystems; the ordering test runs everywhere. Tests assert no source-content marker and no absolute root in the result representation; conversion remains metadata-only.
+
+**Dependency refresh:** the local `pip-audit` picked up newly published `filelock` advisories against the locked transitive optional `filelock 4.2.12`. Refreshed it to **4.5.3** in `uv.lock` (via `cachecontrol[filecache]`); `pip-audit` is green again. No application dependency or source behavior changed.
+
+**Verify (local):** focused `tests/test_repo_walker.py` → **10 passed, 4 skipped** (case-sensitive FS ×3, gated 50k benchmark); full `pytest -q` → **402 passed, 6 skipped**; `ruff check .` → All checks passed; `ruff format --check .` → 108 files; `mypy src` → 62 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass; Markdown links 44 files / 297 links / 0 broken.
+
+**Remaining M2:** read-only Git adapter; language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.

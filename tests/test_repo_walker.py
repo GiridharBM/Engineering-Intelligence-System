@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from eis.cli import app
 from eis.config import load_settings
-from eis.core.repo_walker import WalkConfig, WalkError, walk_project
+from eis.core.repo_walker import WalkConfig, WalkError, _case_collisions, walk_project
 from eis.storage.db import SqliteDatabase, default_database
 from eis.storage.project_roots import ProjectRootStore
 
@@ -193,6 +193,65 @@ def test_case_collision_is_reported_deterministically(tmp_path: Path) -> None:
     assert result.file_count == 2
     assert result.case_collisions == (("Alpha.py", "alpha.py"),)
     assert [item.path for item in result.files] == ["Alpha.py", "alpha.py"]
+
+
+def test_case_colliding_directories_are_reported(tmp_path: Path) -> None:
+    _, store, root = _fixture(tmp_path)
+    (root / "Src").mkdir()
+    try:
+        (root / "src").mkdir()
+    except FileExistsError:
+        pytest.skip("case-sensitive filesystem required")
+    (root / "Src" / "a.py").write_text(CONTENT_MARKER + "-upper", encoding="utf-8")
+    (root / "src" / "b.py").write_text(CONTENT_MARKER + "-lower", encoding="utf-8")
+
+    result = walk_project(store, ROOT_ID)
+
+    assert result.case_collisions == (("Src", "src"),)
+    assert [item.path for item in result.files] == ["Src/a.py", "src/b.py"]
+    assert result.file_count == 2
+    assert str(root) not in repr(result)
+    assert CONTENT_MARKER not in repr(result)
+
+
+def test_file_and_directory_case_collision_is_reported(tmp_path: Path) -> None:
+    _, store, root = _fixture(tmp_path)
+    (root / "Thing").write_text(CONTENT_MARKER + "-file", encoding="utf-8")
+    try:
+        (root / "thing").mkdir()
+    except FileExistsError:
+        pytest.skip("case-sensitive filesystem required")
+    (root / "thing" / "inside.py").write_text(CONTENT_MARKER + "-inside", encoding="utf-8")
+
+    result = walk_project(store, ROOT_ID)
+
+    assert result.case_collisions == (("Thing", "thing"),)
+    assert [item.path for item in result.files] == ["Thing", "thing/inside.py"]
+    assert str(root) not in repr(result)
+    assert CONTENT_MARKER not in repr(result)
+
+
+def test_case_collision_ordering_is_deterministic() -> None:
+    paths = (
+        "Src",
+        "src",
+        "Alpha.py",
+        "alpha.py",
+        "Thing",
+        "thing",
+        "src/b.py",
+        "Src/a.py",
+    )
+
+    first = _case_collisions(paths)
+    second = _case_collisions(tuple(reversed(paths)))
+
+    assert first == second
+    assert first == (
+        ("Alpha.py", "alpha.py"),
+        ("Src", "src"),
+        ("Thing", "thing"),
+    )
 
 
 def test_invalid_walk_config_is_rejected() -> None:

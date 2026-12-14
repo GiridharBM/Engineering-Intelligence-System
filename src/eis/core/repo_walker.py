@@ -178,6 +178,7 @@ def walk_project(
     _verify(record)
 
     files: list[WalkFile] = []
+    directory_paths: list[str] = []
     directories = 0
     excluded = 0
     total_bytes = 0
@@ -209,6 +210,7 @@ def walk_project(
                 if depth >= selected.max_depth:
                     depth_limited = True
                     continue
+                directory_paths.append(child)
                 queue.append((child, depth + 1))
                 continue
             size = entry.size or 0
@@ -232,7 +234,7 @@ def walk_project(
 
     _verify(record)
     files.sort(key=lambda item: (item.path.casefold(), item.path))
-    collisions = _case_collisions(files)
+    collisions = _case_collisions(tuple(item.path for item in files) + tuple(directory_paths))
     return WalkResult(
         project_id=project_id,
         files=tuple(files),
@@ -281,8 +283,9 @@ def _is_excluded(name: str, relative: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
-def _case_collisions(files: list[WalkFile]) -> tuple[tuple[str, ...], ...]:
+def _case_collisions(paths: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """Report case-fold collisions across admitted file and directory paths."""
     groups: dict[str, list[str]] = {}
-    for item in files:
-        groups.setdefault(item.path.casefold(), []).append(item.path)
+    for path in paths:
+        groups.setdefault(path.casefold(), []).append(path)
     return tuple(tuple(sorted(group)) for _key, group in sorted(groups.items()) if len(group) > 1)
