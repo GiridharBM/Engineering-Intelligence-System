@@ -47,6 +47,7 @@ from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
 from eis.core.repo_detector import DETECTOR_VERSION, detect_project
+from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
 from eis.core.repo_walker import WalkConfig, WalkError, walk_project
 from eis.core.runtime import (
     PlanRecord,
@@ -675,6 +676,36 @@ def project_detect(project_id: str = typer.Argument(...)) -> None:
             f"evidence={detection.evidence_count} "
             f"truncated={str(detection.truncated).lower()}"
         )
+
+
+@project_app.command("manifests")
+def project_manifests(project_id: str = typer.Argument(...)) -> None:
+    """Summarize allowlisted manifests for one registered root; no contents printed."""
+    try:
+        result = parse_project_manifests(_project_store(), project_id)
+    except WalkError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={result.project_id} parser={PARSER_VERSION} "
+        f"manifests={len(result.manifests)} errors={len(result.issues)} "
+        f"scan={'incomplete' if result.scan_truncated else 'complete'} "
+        f"scan_limit_reason={result.scan_limit_reason or 'none'} "
+        f"truncated={str(result.truncated).lower()} "
+        f"limit_reason={result.limit_reason or 'none'} "
+        f"case_collisions={len(result.case_collisions)}"
+    )
+    for manifest in result.manifests:
+        typer.echo(
+            f"format={manifest.format} "
+            f"dependencies={manifest.dependency_count} "
+            f"fields={','.join(manifest.fields) or 'none'} "
+            f"declared_version={manifest.declared_version or 'none'} "
+            f"sha256={manifest.content_sha256} "
+            f"truncated={str(manifest.dependencies_truncated).lower()}"
+        )
+    for issue in result.issues:
+        typer.echo(f"issue code={issue.code}")
 
 
 @project_app.command("scan")

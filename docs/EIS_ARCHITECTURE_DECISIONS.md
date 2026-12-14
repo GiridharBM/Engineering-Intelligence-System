@@ -64,6 +64,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-051 | Bounded read-only repository walker for M2 | Accepted |
 | ADR-052 | Bounded read-only Git metadata adapter for M2 | Accepted |
 | ADR-053 | Evidence-based M2 filename detector | Accepted |
+| ADR-054 | Bounded M2 manifest parser allowlist | Accepted |
 
 ---
 
@@ -710,6 +711,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Do not add a migration or persist detections in this slice. Detection results are in-memory heuristics, not guaranteed build/runtime truth: a manifest may be stale, unused, copied or declare an ecosystem whose code is absent.
 
 **Consequences.** M2 gains an evidence-backed profile input without content reads, manifest parsing, network access or schema changes. Callers must treat confidence as heuristic and must not turn a detection into a build/runtime claim. Excluded, truncated, unknown-extension, empty and binary-only repositories can legitimately produce no detections. Persisted snapshots/profiles, incremental rescans and project APIs remain later M2 work. M2 is not complete.
+
+---
+
+## ADR-054 — Bounded M2 manifest parser allowlist
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** The filename detector identifies likely ecosystems without opening files. The next profile step needs a small amount of normalized metadata from manifests/lockfiles, but arbitrary project-file access or manifest parsing would widen the trust boundary. The initial parser set must therefore be narrow, standard-library only and subordinate to the walker/safe-access limits.
+
+**Decision.**
+- Add `eis.core.repo_manifests.parse_project_manifests(repository, project_id, walk_config, parser_config)`. It accepts only a registered project ID, runs the existing bounded walker, and only opens walker-admitted entries whose basename is in this allowlist: `package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`. Reads use `safe_access.read_file` with the registered record; no caller/model root path is accepted.
+- Enforce limits before parsing: overall deadline (default 2 s, max 10 s), per-file bytes (default 256 KiB, max 1 MiB), total admitted bytes (default 1 MiB), manifest count (default 20) and dependencies per file (default 50). Oversized known-size files are not read. Results distinguish walker scan truncation from parser truncation (`manifest_count`, `total_bytes`, `time`, `dependencies`).
+- Use standard parsers only: JSON with a duplicate-key-rejecting hook, `tomllib`, and strict line subsets for `go.mod`/`requirements.txt`. Reject invalid UTF-8, malformed syntax, duplicate keys, excessive nesting, unsupported lock/go versions and invalid dependency names/versions with stable content-free issue codes. Unknown fields are ignored; scripts and URLs are never extracted or returned.
+- Return only bounded normalized provenance per file: format, parser version `manifest-parse-v1`, relative path, SHA-256 of the exact bytes read, safe fixed field names present, declared version where validated, and validated dependency name/version/kind entries (capped). `go.mod` dependency paths are counted but not returned.
+- Preserve monorepo/conflicting evidence without choosing a primary project. Propagate walker case collisions. Deterministic sorting is used for candidates, manifests, issues and dependencies.
+- Expose `eis project manifests <project_id>` with summary-only output (format, counts, fields, declared version, hash and truncation; issues as codes). It does not print evidence paths, raw text, scripts, roots or contents.
+- Do not add a migration or persist parsed results in this slice.
+
+**Consequences.** M2 can consume normalized dependency evidence without broadening file access or executing project tooling. A dependency appearing in a manifest does not prove it is installed, resolved or reproducible. Malformed or unsupported files produce per-file issues while other admitted manifests may still parse; a replaced root fails the whole operation through the walker/safe-access path. Additional formats require a new explicit allowlist decision and tests. M2 is not complete.
 
 ---
 
