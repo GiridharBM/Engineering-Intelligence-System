@@ -150,6 +150,12 @@ The adapter applies one overall timeout budget and a per-command output cap, kil
 
 These are evidence-based heuristics, not guaranteed build/runtime truth: a manifest may be stale or unused, extensions can mislead, and excluded or truncated scans can omit evidence. The CLI prints counts/rules/confidence only, not evidence paths. Results are in-memory and unpersisted in this slice.
 
+### 7.4 M2 manifest parser allowlist
+
+`eis.core.repo_manifests` opens only walker-admitted files named `package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock` or `go.mod`, through `safe_access.read_file` under the registered identity. Per-file, total-byte, count, dependency and overall-time limits are enforced before parsing; oversized files are not read. Standard JSON/TOML parsers (with duplicate-key rejection for JSON) and strict line subsets for `go.mod`/`requirements.txt` reject malformed, deeply nested, invalid-UTF-8, duplicate-key, unsupported-version and invalid-dependency inputs with content-free codes.
+
+Results contain validated dependency names/versions, fixed field names, relative provenance and content hashes only. Scripts, URLs, raw text, absolute paths and credentials are never extracted. A listed dependency does not prove installation or reproducibility. Results are in-memory and unpersisted in this slice.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.

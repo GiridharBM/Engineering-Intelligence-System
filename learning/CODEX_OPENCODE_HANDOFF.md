@@ -1198,3 +1198,23 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M2:** manifest/lockfile content parsers (as a separately bounded slice if pursued), persisted labels/exclusions/scan timestamps, snapshot/profile provenance and stale-on-removal semantics, incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 **Hosted result (appended after push):** run `49278621596` for commit `e400ff4` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive detector test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
+
+---
+
+## 2026-11-27 — OpenCode (M2 fourth slice: bounded manifest parser allowlist)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md, the M2 roadmap, walker/detector/Git contracts, safe-access/root APIs, security/privacy/threat/schema docs and CLI/API conventions. The narrow initial allowlist is `package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock` and `go.mod`. `eis.core.repo_manifests.parse_project_manifests(repository, project_id, walk_config, parser_config)` accepts only a registered project ID, runs the bounded walker, and opens only admitted allowlisted entries through `safe_access.read_file`. `eis project manifests <project_id>` prints summary fields only (format, counts, fixed fields, declared version, hash, truncation and issue codes), never evidence paths or raw text.
+
+**Implemented:** per-file (256 KiB), total-byte (1 MiB), manifest-count (20), overall-time (2 s) and per-file dependency (50) caps are enforced before/between parsing. Standard JSON (duplicate-key rejecting hook) and `tomllib` parsers plus strict `go.mod`/`requirements.txt` line subsets handle malformed syntax, duplicates, invalid UTF-8, deep nesting, unsupported lock/go versions and invalid dependency names/versions with explicit content-free issue codes. Oversized known-size files are not read. Results carry parser version `manifest-parse-v1`, relative path, SHA-256 of exact bytes, fixed field names present, validated declared/dependency versions, sorted dependencies, per-file dependency truncation, walker scan-truncation propagation and case-collision groups. Scripts, URLs, raw text, absolute paths and credentials are never extracted. No subprocess, network, package-manager execution, migration or persistence occurs.
+
+**Tests:** `tests/test_repo_manifests.py` (19 tests) covers valid fixtures for every supported format/version, unknown fields and script/URL sentinels, malformed syntax, duplicate JSON/TOML keys, invalid UTF-8, deep nesting, invalid dependency URLs, oversized/deep inputs, unsupported lock/go versions, excessive dependencies, count/total/time caps, allowlist-only reads (recording wrapper), excluded files, symlink manifests, case collisions, walker truncation, unregistered/missing/replaced roots, no subprocess/network calls, determinism and CLI privacy.
+
+**Verify (local):** focused `tests/test_repo_manifests.py` → **18 passed, 1 skipped** (case-sensitive FS); full `pytest -q` → **446 passed, 8 skipped**; `ruff check .` → All checks passed; `ruff format --check .` → 114 files; `mypy src` → 65 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (`repo_manifests.py` asserted); Markdown links 44 files / 299 links / 0 broken.
+
+**Limits:** a listed dependency proves declaration only — not installation, resolution or reproducibility. Other ecosystems/manifests are intentionally unsupported until a future allowlist decision. Malformed files produce per-file issues; a replaced root fails the whole operation through walker/safe-access. Results are in-memory and unpersisted.
+
+**Remaining M2:** persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.

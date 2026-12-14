@@ -124,6 +124,8 @@ The M2 Git adapter (`eis project git <id>`) is narrower than the model `git.stat
 
 The detector (`eis project detect <id>`) consumes only admitted walker paths. Languages use extension/specific-filename rules; frameworks/build systems use only recognized manifest/config filenames. Directory names and Git metadata are not evidence. Each detection carries relative evidence, a rule ID, confidence (`low`/`medium`/`high`) and detector version `repo-detect-v1`; mixed and conflicting signals are all reported. Caps bound detections, evidence per detection and total evidence; case collisions propagate without merging. Results are filename heuristics, not guaranteed build/runtime truth, and no contents or manifest bodies are read.
 
+The manifest parser (`eis project manifests <id>`) opens only walker-admitted allowlisted names through `safe_access.read_file`: `package.json`, `package-lock.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `Cargo.lock`, `go.mod`. Per-file/total/count/time/dependency caps, duplicate-key rejection, depth limits and strict decoding fail closed with content-free codes. Standard JSON/TOML parsers and strict line subsets extract only validated dependency names/versions; scripts, URLs, raw text and absolute paths are never returned. A listed dependency is declared evidence only — not proof of installation, resolution or reproducibility.
+
 The current privacy guard is a **repository** boundary, not a runtime file-access boundary. It scans tracked and untracked candidate files for private path patterns. The runtime path guard covers the four read-only tools described below plus the M2 metadata walker.
 
 ## Redaction

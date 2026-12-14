@@ -164,6 +164,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M2 repository walker | In-memory metadata-only scan; no schema migration; persisted labels/exclusions/scan timestamps/snapshots remain planned |
 | M2 Git metadata adapter | In-memory branch/commit/repository-kind/aggregate working-tree metadata; no schema migration or persistence |
 | M2 filename detector | In-memory heuristic detections with relative evidence/rule/confidence; no schema migration, content reads or persistence; profiles remain planned |
+| M2 manifest parser | In-memory normalized summaries for seven allowlisted filenames; safe-access reads under strict caps; no schema migration or persistence |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |

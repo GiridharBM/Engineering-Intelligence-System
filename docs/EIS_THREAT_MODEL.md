@@ -98,6 +98,8 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 Git worktree boundary | Linked worktree `.git` file/common dir resolves outside the checkout | Regular file allowed only; Git resolves its admin dir at the verified root boundary; scanner never walks that admin area; documented residual boundary |
 | M2 detector overclaim | Stale manifest or misleading extension treated as runtime truth | Filename-only heuristic with confidence/rule/evidence; no content/manifest parsing; conflicts reported together; documented non-truth |
 | M2 detector leakage/exhaustion | Absolute paths, contents or unbounded evidence returned | Only admitted relative paths; invalid/oversized paths excluded; deterministic detection/evidence caps and explicit truncation |
+| M2 manifest parser abuse | Malicious JSON/TOML/text causes unbounded parse or leaks scripts/URLs | Allowlisted walker-admitted names only; safe-access reads; strict size/total/count/time/depth caps; duplicate-key rejection; validated names/versions; fixed summary fields only |
+| M2 manifest overclaim | Listed dependency treated as installed/resolved | Parser reports declared entries only; docs/tests state no installation, resolution or reproducibility is proven |
 
 ### B3 — Model boundary
 
