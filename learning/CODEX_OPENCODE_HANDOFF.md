@@ -1239,4 +1239,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** derived profile provenance/staleness beyond scan summaries, snapshot retention/purge policy, incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `45ec709`):** run `49296498517` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with no failed steps. All other **12/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
