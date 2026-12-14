@@ -103,6 +103,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 settings/snapshot tampering | Direct DB write rewrites history or settings | Snapshot content triggers + one-current partial index; settings/snapshot writes are immediate transactions with chained audit events; broken chain rolls back |
 | M2 stale evidence reuse | Removed/replaced root or changed config presented as current | Settings change and root removal mark stale atomically; reads reconcile current snapshots; stale rows remain visible history, never resurfaced as current |
 | M2 persisted leakage | Labels, exclusions, contents or roots leak via audit/CLI | Audit payloads carry counts/hashes only; CLI prints counts/hashes/status; summaries exclude source/raw text/scripts/URLs/absolute roots |
+| M2 profile tampering/stale reuse | Profile rewritten or stale profile presented as current | Trigger-immutable content, lifecycle-only transitions, one-current partial index; snapshot/settings/root reconciliation marks stale before reads; audit events in the same transactions |
 
 ### B3 — Model boundary
 

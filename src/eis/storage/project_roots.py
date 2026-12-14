@@ -144,6 +144,46 @@ class ProjectRootStore:
                             "scan_id": scan_id,
                         },
                     )
+                    has_profiles = connection.execute(
+                        """
+                        SELECT 1 FROM sqlite_master
+                        WHERE type = 'table' AND name = 'project_profiles'
+                        """
+                    ).fetchone()
+                    if has_profiles is not None:
+                        current_profile = connection.execute(
+                            """
+                            SELECT id FROM project_profiles
+                            WHERE snapshot_id = ? AND is_current = 1
+                            """,
+                            (scan_id,),
+                        ).fetchone()
+                        if current_profile is not None:
+                            profile_id = str(current_profile["id"])
+                            connection.execute(
+                                """
+                                UPDATE project_profiles
+                                SET status = 'stale', is_current = 0,
+                                    stale_reason = 'root_removed', superseded_by = NULL
+                                WHERE id = ?
+                                """,
+                                (profile_id,),
+                            )
+                            self._chain.append_in(
+                                connection,
+                                event_type="project_profile_stale",
+                                actor=actor,
+                                subject_type="project_profile",
+                                subject_id=profile_id,
+                                decision="stale",
+                                occurred_at_ms=now,
+                                payload={
+                                    "project_id": project_id,
+                                    "reason": "root_removed",
+                                    "profile_id": profile_id,
+                                    "snapshot_id": scan_id,
+                                },
+                            )
             connection.execute("DELETE FROM project_roots WHERE project_id = ?", (project_id,))
             self._chain.append_in(
                 connection,

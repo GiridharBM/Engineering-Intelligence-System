@@ -66,6 +66,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-053 | Evidence-based M2 filename detector | Accepted |
 | ADR-054 | Bounded M2 manifest parser allowlist | Accepted |
 | ADR-055 | Persisted M2 scan settings and snapshot history | Accepted |
+| ADR-056 | Durable M2 project profiles from snapshots | Accepted |
 
 ---
 
@@ -751,6 +752,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Expose narrow CLI operations: `project labels`, `project exclusions`, `project scans`, and snapshot recording through `project scan`. No project API route is added in this slice.
 
 **Consequences.** M2 can retain settings and scan provenance across restarts while preserving the append-only audit model. Root removal no longer erases scan history. Settings rows for a removed root remain stored but cannot be updated until the same project is registered again; snapshot listing still works and reconciles stale state. Incremental rescans, snapshot retention/purge policy, profile derivation and a project API remain later M2 work. M2 is not complete.
+
+---
+
+## ADR-056 — Durable M2 project profiles from snapshots
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Scan snapshots store bounded walker/detector/parser outputs, but M2 profiles need a durable, immutable interpretation of one snapshot with explicit provenance. Profile reads must not rescan or reread the project, and a profile must not silently stay current after its source snapshot, configuration or root stops matching.
+
+**Decision.**
+- Add migration `0012_project_profiles` with `project_profiles`: deterministic profile ID/hash, project/snapshot binding, root SHA/identity hashes, configuration and source-summary hashes, walker/detector/parser versions, bounded normalized `profile_json`, lifecycle status, completeness/confidence, truncation state and timestamps. Profile content is trigger-immutable and deletes abort; only `current -> superseded/stale` lifecycle transitions are allowed, with at most one current profile per project.
+- Derive profiles only from a stored completed snapshot summary (`eis project profile derive`). No rescan or file read occurs during derivation or reads. A profile is bound to project ID, snapshot ID, root hashes, configuration hash, source summary hash and component versions; its deterministic `profile_hash` covers those bindings plus the normalized fields. Re-deriving the same snapshot returns the existing profile idempotently.
+- Normalized fields are bounded and content-free: language/framework/build-system detections (name, rule, confidence, evidence count and bounded relative evidence paths from the snapshot), validated manifest dependencies with manifest provenance, scan counts and case-collision/unknown/invalid totals. No source contents, raw manifests, scripts, absolute roots, remotes or credentials are stored.
+- Completeness reflects evidence quality: if the source scan or detector/parser output was truncated, the profile is `partial` with `low` confidence and an explicit limit reason; it is never presented as complete. A complete scan with detections/manifests is `high`; a complete empty scan is `medium`.
+- Stale propagation is explicit and transactional: snapshot supersession marks its profile stale (`snapshot_superseded`); settings/configuration changes and root removal/replacement mark it stale with the corresponding reason; reads reconcile the current profile against its source snapshot/root/settings version. Historical profiles remain queryable and are never rewritten to current or deleted.
+- Profile creation/supersession/stale transitions append content-free audit events in the same immediate transactions; audit failure rolls back. Expose narrow CLI operations `eis project profile derive|show|list`; default output is summary-only, and evidence paths print only with `--evidence`.
+
+**Consequences.** M2 can retain derived profile history without rescanning and can distinguish current evidence from stale/superseded history. A profile derived from an already stale/superseded snapshot is born stale rather than masquerading as current. Retention/purge policy, derived-profile freshness beyond snapshot/settings/root reconciliation, incremental rescans and a project API remain later M2 work. M2 is not complete.
 
 ---
 
