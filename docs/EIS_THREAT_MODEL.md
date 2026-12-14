@@ -92,6 +92,10 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 walker escape | Registered repo contains a directory link to an outside tree | Walker uses `safe_access.list_directory`; links/reparse points skipped; root identity verified before and after; no absolute path input |
 | M2 scan exhaustion | 50k files, very deep tree or a wide directory | Deterministic file-count, depth, byte and per-directory caps; explicit incomplete reason; metadata-only walk |
 | M2 secret exposure by walking | `.git`, `.env`, secret/cache/build directories in the listing | Default exclusions plus per-invocation patterns; no file-content reads; results are content-free metadata |
+| M2 Git subprocess injection | Malicious repo config or caller tries to steer Git | Fixed argv, no shell, scrubbed environment, optional locks/helpers/maintenance disabled, stderr discarded; only rev-parse/symbolic-ref/status forms |
+| M2 Git metadata leakage | Commit message, remote URL, filename or secret-shaped branch echoed | No commit/remote queries; status parsed as bytes and only aggregate counts returned; branch validated/redacted; stable error codes only |
+| M2 Git root substitution | Root replaced or parent repo discovered during Git call | Identity verified before and after; `.git` link/special entry rejected; non-bare top level must equal the registered root |
+| M2 Git worktree boundary | Linked worktree `.git` file/common dir resolves outside the checkout | Regular file allowed only; Git resolves its admin dir at the verified root boundary; scanner never walks that admin area; documented residual boundary |
 
 ### B3 — Model boundary
 

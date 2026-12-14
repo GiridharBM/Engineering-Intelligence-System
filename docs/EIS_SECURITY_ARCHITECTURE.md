@@ -138,6 +138,12 @@ Default exclusions cover `.git` internals, `.eis`, common secret directories/nam
 
 Residual risks: the documented Windows `safe_access` link/identity swap window still applies; a very wide flat directory can hit the per-directory cap and be reported incomplete; source stored behind skipped symlinks is not followed (safe but intentionally omitted); and scan results remain local metadata, not a content profile. Persisted labels, exclusions, scan timestamps and snapshots remain later M2 work. The local 50k metadata scan benchmark met NFR-01, but it is local evidence, not a hosted nightly gate.
 
+### 7.2 M2 Git metadata adapter
+
+`eis.core.git_metadata` supplies bounded repository metadata for profiles. It accepts only a registered project ID, verifies the root before and after subprocess work, rejects a `.git` symlink/junction or special file, and requires a non-bare top level to equal the registered root. Git runs as a fixed no-shell argument vector with optional locks, fsmonitor, untracked cache, submodule summaries, automatic maintenance and automatic GC disabled, a scrubbed environment and discarded stderr. Only `rev-parse`, `symbolic-ref` and `status` forms are used; no remotes are queried and no caller/model arguments are accepted.
+
+The adapter applies one overall timeout budget and a per-command output cap, kills the child on timeout/overflow, strictly decodes scalar metadata and fails closed with content-free codes. It returns only repository kind, a validated branch, current commit, detached state and aggregate working-tree counts. Commit messages, remote URLs/names, filenames, absolute paths and stderr are never returned. A linked worktree's regular `.git` file is resolved by Git itself; EIS does not walk that administrative directory. Metadata is computed in memory and not persisted in this slice.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.
