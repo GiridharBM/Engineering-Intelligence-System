@@ -1177,4 +1177,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (appended after push):** run `49274648212` for commit `cdf0d9a` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)`, `T2 Linux container (real backend)` and `security`. The Ubuntu/macOS matrices ran the real Git-repository and case-sensitive filesystem tests; Windows skipped the case-sensitive ones as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
