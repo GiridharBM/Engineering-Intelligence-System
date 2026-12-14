@@ -63,6 +63,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-050 | Optional S3 Object Lock audit-anchor sink | Accepted |
 | ADR-051 | Bounded read-only repository walker for M2 | Accepted |
 | ADR-052 | Bounded read-only Git metadata adapter for M2 | Accepted |
+| ADR-053 | Evidence-based M2 filename detector | Accepted |
 
 ---
 
@@ -690,6 +691,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Do not add a migration. Git metadata is computed in memory per invocation and is not persisted in this slice. Snapshot/profile persistence remains later M2 work.
 
 **Consequences.** M2 can distinguish a repository, linked worktree and bare repository and record HEAD/working-tree aggregates without reading source content or exposing remotes/messages/filenames. Callers must handle `not_a_repository` and root-mismatch as fail-closed profile outcomes rather than partial profiles. A very dirty repository can exceed the status output cap and fail instead of returning partial counts. Language/framework/build detection, manifest/lockfile parsing, persisted labels/exclusions/snapshots and incremental rescan remain M2 work. M2 is not complete.
+
+---
+
+## ADR-053 — Evidence-based M2 filename detector
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** M2 profiles need language, framework and build-system signals with provenance, but this slice must not read source contents or parse manifests. The walker already returns bounded relative paths. Detection therefore has to be a deterministic heuristic over admitted filenames/extensions only, with explicit evidence and limits, and must not claim runtime truth.
+
+**Decision.**
+- Add `eis.core.repo_detector.detect_project(repository, project_id, walk_config, detection_config)`. It resolves only a registered project ID, runs the existing bounded walker, and applies rules to `WalkResult.files` only. It never calls `read_file`, never opens a manifest, never invokes Git or a package manager and never accepts a root path.
+- Languages use bounded extension and specific filename rules. Frameworks/build systems use only recognized manifest/config filenames and narrow filename patterns (for example `next.config.*`, `angular.json`, `pom.xml`, `Cargo.toml`, `go.mod`, `package-lock.json`, `*.csproj`). Directory names and Git metadata are never evidence.
+- Every detection carries `kind` (`language`, `framework`, `build_system`), `name`, deterministic `rule_id`, `confidence` (`low`/`medium`/`high`), sorted relative `evidence_paths`, pre-cap `evidence_count` and per-detection `truncated`. The detector version is `repo-detect-v1`. Language confidence is upgraded to high only at three or more evidence paths; ambiguous `.h` remains low-confidence `C/C++`.
+- Mixed-language and monorepo repositories return every matching detection scoped by relative evidence path; no primary-language winner is chosen. Conflicting manifests are all reported. Unknown extensions create no detection. Case-collision groups from the walker are propagated and paths are never merged.
+- Bounds are deterministic: at most 100 detections, 50 evidence paths per detection and 1,000 total evidence paths by default (with explicit supported maxima). Results distinguish scan truncation (`scan_truncated`/`scan_limit_reason` from the walker) from detector truncation (`truncated`/`limit_reason`). Unsafe absolute/traversal/oversized paths in a manually supplied walk are excluded and counted as invalid. Matching is case-insensitive; evidence paths retain their exact admitted spelling.
+- Expose `eis project detect <project_id>`. The CLI prints only counts, rules, confidence and truncation flags; it does not print evidence paths, absolute roots or file contents. Core callers receive the bounded evidence model.
+- Do not add a migration or persist detections in this slice. Detection results are in-memory heuristics, not guaranteed build/runtime truth: a manifest may be stale, unused, copied or declare an ecosystem whose code is absent.
+
+**Consequences.** M2 gains an evidence-backed profile input without content reads, manifest parsing, network access or schema changes. Callers must treat confidence as heuristic and must not turn a detection into a build/runtime claim. Excluded, truncated, unknown-extension, empty and binary-only repositories can legitimately produce no detections. Persisted snapshots/profiles, incremental rescans and project APIs remain later M2 work. M2 is not complete.
 
 ---
 

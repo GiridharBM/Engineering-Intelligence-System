@@ -27,6 +27,7 @@ REQUIRED = (
     "eis/core/safe_access.py",
     "eis/core/project_tools.py",
     "eis/core/git_metadata.py",
+    "eis/core/repo_detector.py",
     "eis/core/repo_walker.py",
     "eis/core/sandbox.py",
     "eis/core/runtime.py",

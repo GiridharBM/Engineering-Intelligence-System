@@ -144,6 +144,12 @@ Residual risks: the documented Windows `safe_access` link/identity swap window s
 
 The adapter applies one overall timeout budget and a per-command output cap, kills the child on timeout/overflow, strictly decodes scalar metadata and fails closed with content-free codes. It returns only repository kind, a validated branch, current commit, detached state and aggregate working-tree counts. Commit messages, remote URLs/names, filenames, absolute paths and stderr are never returned. A linked worktree's regular `.git` file is resolved by Git itself; EIS does not walk that administrative directory. Metadata is computed in memory and not persisted in this slice.
 
+### 7.3 M2 filename detector
+
+`eis.core.repo_detector` consumes only admitted `WalkResult` paths. Languages use bounded extension/specific-filename rules; frameworks and build systems use only recognized manifest/config filenames. It does not read file contents, parse manifests, infer from directory names or Git metadata, run a package manager or use the network. Every detection returns sorted relative evidence paths, a rule ID, confidence from the `repo-detect-v1` rule set and explicit scan/detector truncation state. Case-collision groups are propagated and colliding paths are never merged. Mixed/conflicting signals are reported together; no primary winner is invented.
+
+These are evidence-based heuristics, not guaranteed build/runtime truth: a manifest may be stale or unused, extensions can mislead, and excluded or truncated scans can omit evidence. The CLI prints counts/rules/confidence only, not evidence paths. Results are in-memory and unpersisted in this slice.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.
