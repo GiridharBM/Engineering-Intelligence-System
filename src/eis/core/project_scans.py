@@ -182,6 +182,30 @@ class ProfileDraft:
     created_at_ms: int
 
 
+@dataclass(frozen=True)
+class RetentionPreview:
+    project_id: str
+    cutoff_ms: int
+    eligible_snapshots: int
+    eligible_profiles: int
+    protected_snapshots: int
+    protected_profiles: int
+    oldest_snapshot_completed_ms: int | None
+    newest_snapshot_completed_ms: int | None
+    oldest_profile_created_ms: int | None
+    newest_profile_created_ms: int | None
+
+
+@dataclass(frozen=True)
+class RetentionPurgeResult:
+    project_id: str
+    cutoff_ms: int
+    purged_at_ms: int
+    batch_id: str
+    purged_snapshots: int
+    purged_profiles: int
+
+
 class ProjectScanSnapshotStore(Protocol):
     def get_settings(self, project_id: str) -> ProjectScanSettings: ...
 
@@ -202,6 +226,16 @@ class ProjectScanSnapshotStore(Protocol):
         *,
         actor: str = "user",
     ) -> ScanProfile: ...
+
+    def preview_retention(self, project_id: str, cutoff_ms: int) -> RetentionPreview: ...
+
+    def purge_retention(
+        self,
+        project_id: str,
+        cutoff_ms: int,
+        *,
+        actor: str = "user",
+    ) -> RetentionPurgeResult: ...
 
 
 def validate_project_id(project_id: str) -> str:
@@ -653,6 +687,39 @@ def _safe_relative_path(path: str) -> bool:
         and "://" not in path
         and not (len(path) > 1 and path[1] == ":")
         and all(part not in {"", ".", ".."} for part in path.split("/"))
+    )
+
+
+def validate_retention_cutoff(cutoff_ms: int) -> int:
+    if isinstance(cutoff_ms, bool) or not isinstance(cutoff_ms, int) or cutoff_ms < 1:
+        raise ProjectScanError("invalid_retention_cutoff")
+    return cutoff_ms
+
+
+def preview_project_retention(
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    cutoff_ms: int,
+) -> RetentionPreview:
+    """Preview tombstone-mediated purge eligibility without writing anything."""
+    return scan_store.preview_retention(
+        validate_project_id(project_id),
+        validate_retention_cutoff(cutoff_ms),
+    )
+
+
+def purge_project_retention(
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    cutoff_ms: int,
+    *,
+    actor: str = "user",
+) -> RetentionPurgeResult:
+    """Purge eligible superseded/stale records with tombstones and audit."""
+    return scan_store.purge_retention(
+        validate_project_id(project_id),
+        validate_retention_cutoff(cutoff_ms),
+        actor=actor,
     )
 
 

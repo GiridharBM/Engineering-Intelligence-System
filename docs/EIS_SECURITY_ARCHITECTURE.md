@@ -168,6 +168,10 @@ Profiles are derived only from stored snapshot summaries — profile reads never
 
 A truncated/incomplete source scan yields a `partial`, low-confidence profile, never a complete claim. Snapshot supersession, settings/configuration changes and root removal/replacement mark profiles stale in the same audit transactions as the underlying change; reads reconcile the current profile before returning it. Audit payloads and default CLI output contain hashes/status/counts only; evidence paths print only with an explicit `--evidence` option and remain relative/bounded. Retention/purge policy remains later M2 work; this slice never deletes profile history.
 
+### 7.7 M2 retention and tombstone purge
+
+Retention is opt-in only: an explicit project ID, an explicit cutoff/age and (for the CLI) `--confirm-purge` are required. Preview is read-only and reports counts and eligible age ranges only. Purge deletes only superseded/stale snapshots/profiles strictly older than the cutoff, never current rows and never a snapshot still referenced by a retained profile (or a row referenced via `superseded_by`). Conditional delete triggers require a same-transaction tombstone; tombstones permanently preserve record IDs/hashes/status/timestamps/cutoff/batch, and one content-free audit event records the batch atomically — audit failure rolls back tombstones and deletions together. Settings, roots, audit-chain events and unrelated projects are untouched. Purged bodies are not recoverable from the database; backup before purge if recovery is required. No scheduler or automatic purge exists.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.

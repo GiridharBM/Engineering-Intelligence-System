@@ -130,6 +130,8 @@ Persisted M2 settings/snapshots (migration 0011) store validated labels/exclusio
 
 Durable profiles (migration 0012) are derived only from stored snapshot summaries — reads never rescan or reread the project. Profile content is trigger-immutable with only lifecycle transitions (`current -> superseded/stale`), at most one current profile per project, and transactional audit events. Truncated sources yield partial, low-confidence profiles. Snapshot supersession, settings changes and root removal/replacement mark profiles stale without deleting history. Default CLI output carries hashes/status/counts only; evidence paths require `--evidence`.
 
+Retention is explicit and reversible only via backup: preview is read-only (counts/age ranges, no paths/content); purge requires project + cutoff + `--confirm-purge`, deletes only unreferenced superseded/stale snapshots/profiles, and preserves permanent tombstones (IDs/hashes/status/timestamps) plus one atomic audit event. Current records, retained references, settings, roots, audit-chain events and unrelated projects are never deleted. Audit failure rolls back the purge. Purged bodies are unrecoverable from the database.
+
 The current privacy guard is a **repository** boundary, not a runtime file-access boundary. It scans tracked and untracked candidate files for private path patterns. The runtime path guard covers the four read-only tools described below plus the M2 metadata walker.
 
 ## Redaction

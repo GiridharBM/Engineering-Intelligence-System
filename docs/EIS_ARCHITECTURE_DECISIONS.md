@@ -67,6 +67,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-054 | Bounded M2 manifest parser allowlist | Accepted |
 | ADR-055 | Persisted M2 scan settings and snapshot history | Accepted |
 | ADR-056 | Durable M2 project profiles from snapshots | Accepted |
+| ADR-057 | Explicit M2 retention with tombstone-mediated purge | Accepted |
 
 ---
 
@@ -770,6 +771,22 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Profile creation/supersession/stale transitions append content-free audit events in the same immediate transactions; audit failure rolls back. Expose narrow CLI operations `eis project profile derive|show|list`; default output is summary-only, and evidence paths print only with `--evidence`.
 
 **Consequences.** M2 can retain derived profile history without rescanning and can distinguish current evidence from stale/superseded history. A profile derived from an already stale/superseded snapshot is born stale rather than masquerading as current. Retention/purge policy, derived-profile freshness beyond snapshot/settings/root reconciliation, incremental rescans and a project API remain later M2 work. M2 is not complete.
+
+---
+
+## ADR-057 — Explicit M2 retention with tombstone-mediated purge
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Snapshots and profiles are append-only, but retained history grows indefinitely. A retention operation must be opt-in and explicit, must never delete current evidence or records still referenced by retained provenance, and must preserve auditability after deletion. Simply dropping the append-only triggers would weaken the integrity model established in ADR-055/056.
+
+**Decision.**
+- Add migration `0013_project_retention` with a permanent `project_retention_tombstones` table (batch, project, record kind/ID/hash, status at purge, record timestamp, cutoff, purge time, actor code). Tombstone rows are themselves append-only (update/delete abort). The unconditional snapshot/profile delete triggers are replaced by conditional retention triggers: a row may be deleted only when it is not current, a matching tombstone exists in the same transaction, and (for snapshots) no profile still references it.
+- Retention is explicit per project and cutoff: `preview` computes eligible superseded/stale snapshots/profiles strictly older than the cutoff (`completed_at`/`created_at < cutoff_ms`), protecting current records and any record referenced as `snapshot_id`/`superseded_by` by a retained snapshot/profile. Preview is read-only and reports counts plus oldest/newest eligible timestamps only.
+- `purge` requires an explicit project ID, explicit cutoff and the CLI `--confirm-purge` flag. In one immediate transaction it inserts tombstones, deletes eligible profiles then snapshots, and appends one content-free `project_retention_purged` audit event. Audit failure rolls back tombstones and deletions together. Settings rows, project roots, audit-chain events and unrelated projects are never deleted. A purge after root removal may delete stale history while retaining settings/tombstones/audit provenance.
+- Deletion is **not recoverable** from the database: tombstones plus audit events preserve IDs, hashes, statuses, timestamps and counts, but summary/profile bodies are gone. Operators must back up the database before an explicit purge if recovery is required. No scheduler or automatic purge is introduced.
+
+**Consequences.** Operators can bound snapshot/profile growth without weakening current-evidence or reference integrity, and the audit trail remains verifiable after purge. Tombstones retain minimal provenance forever (until a future explicit tombstone-retention decision), which is intentional. Incremental rescans, a project API and any tombstone compaction remain later work. M2 is not complete.
 
 ---
 

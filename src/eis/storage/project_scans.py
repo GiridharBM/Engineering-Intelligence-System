@@ -24,6 +24,8 @@ from eis.core.project_scans import (
     ProfileStaleReason,
     ProjectScanError,
     ProjectScanSettings,
+    RetentionPreview,
+    RetentionPurgeResult,
     ScanProfile,
     ScanSnapshot,
     SnapshotDraft,
@@ -35,6 +37,7 @@ from eis.core.project_scans import (
     validate_exclusions,
     validate_labels,
     validate_project_id,
+    validate_retention_cutoff,
 )
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
@@ -595,6 +598,155 @@ class ProjectScanStore:
                 profiles.append(_profile_from_row(row if reconciled is None else reconciled))
             return tuple(profiles)
 
+    def preview_retention(self, project_id: str, cutoff_ms: int) -> RetentionPreview:
+        """Report purge eligibility without writing anything."""
+        project_id = validate_project_id(project_id)
+        cutoff_ms = validate_retention_cutoff(cutoff_ms)
+        with self._database.session() as connection:
+            self._require_known_project(connection, project_id)
+            snapshots, profiles, protected_snapshots, protected_profiles = _retention_candidates(
+                connection, project_id, cutoff_ms
+            )
+            return RetentionPreview(
+                project_id=project_id,
+                cutoff_ms=cutoff_ms,
+                eligible_snapshots=len(snapshots),
+                eligible_profiles=len(profiles),
+                protected_snapshots=protected_snapshots,
+                protected_profiles=protected_profiles,
+                oldest_snapshot_completed_ms=(
+                    min(int(row["completed_at"]) for row in snapshots) if snapshots else None
+                ),
+                newest_snapshot_completed_ms=(
+                    max(int(row["completed_at"]) for row in snapshots) if snapshots else None
+                ),
+                oldest_profile_created_ms=(
+                    min(int(row["created_at"]) for row in profiles) if profiles else None
+                ),
+                newest_profile_created_ms=(
+                    max(int(row["created_at"]) for row in profiles) if profiles else None
+                ),
+            )
+
+    def purge_retention(
+        self,
+        project_id: str,
+        cutoff_ms: int,
+        *,
+        actor: str = "user",
+    ) -> RetentionPurgeResult:
+        """Tombstone and delete eligible superseded/stale records atomically."""
+        project_id = validate_project_id(project_id)
+        cutoff_ms = validate_retention_cutoff(cutoff_ms)
+        if (
+            not isinstance(actor, str)
+            or not actor
+            or len(actor) > 64
+            or any(character in actor for character in "\x00\r\n")
+        ):
+            raise ProjectScanError("invalid_actor")
+        purged_at = _now_ms()
+        batch_id = f"ret_{uuid.uuid4().hex}"
+        try:
+            with self._database.session(immediate=True) as connection:
+                self._require_known_project(connection, project_id)
+                snapshots, profiles, _protected_snapshots, _protected_profiles = (
+                    _retention_candidates(connection, project_id, cutoff_ms)
+                )
+                for row in profiles:
+                    record_id = str(row["id"])
+                    connection.execute(
+                        """
+                        INSERT INTO project_retention_tombstones
+                            (id, batch_id, project_id, record_kind, record_id, record_hash,
+                             status_at_purge, record_created_at, cutoff_ms, purged_at, actor)
+                        VALUES (?, ?, ?, 'profile', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"tmb_{uuid.uuid4().hex}",
+                            batch_id,
+                            project_id,
+                            record_id,
+                            str(row["profile_hash"]),
+                            str(row["status"]),
+                            int(row["created_at"]),
+                            cutoff_ms,
+                            purged_at,
+                            actor,
+                        ),
+                    )
+                    connection.execute("DELETE FROM project_profiles WHERE id = ?", (record_id,))
+                for row in snapshots:
+                    record_id = str(row["id"])
+                    connection.execute(
+                        """
+                        INSERT INTO project_retention_tombstones
+                            (id, batch_id, project_id, record_kind, record_id, record_hash,
+                             status_at_purge, record_created_at, cutoff_ms, purged_at, actor)
+                        VALUES (?, ?, ?, 'snapshot', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"tmb_{uuid.uuid4().hex}",
+                            batch_id,
+                            project_id,
+                            record_id,
+                            str(row["summary_hash"]),
+                            str(row["status"]),
+                            int(row["completed_at"]),
+                            cutoff_ms,
+                            purged_at,
+                            actor,
+                        ),
+                    )
+                    connection.execute("DELETE FROM project_snapshots WHERE id = ?", (record_id,))
+                self._chain.append_in(
+                    connection,
+                    event_type="project_retention_purged",
+                    actor=actor,
+                    subject_type="project_retention",
+                    subject_id=batch_id,
+                    decision="purged",
+                    occurred_at_ms=purged_at,
+                    payload={
+                        "batch_id": batch_id,
+                        "cutoff_ms": cutoff_ms,
+                        "project_id": project_id,
+                        "purged_profiles": len(profiles),
+                        "purged_snapshots": len(snapshots),
+                    },
+                )
+                return RetentionPurgeResult(
+                    project_id=project_id,
+                    cutoff_ms=cutoff_ms,
+                    purged_at_ms=purged_at,
+                    batch_id=batch_id,
+                    purged_snapshots=len(snapshots),
+                    purged_profiles=len(profiles),
+                )
+        except ProjectScanError:
+            raise
+        except sqlite3.IntegrityError:
+            raise ProjectScanError("retention_write_failed") from None
+
+    def _require_known_project(
+        self,
+        connection: sqlite3.Connection,
+        project_id: str,
+    ) -> None:
+        known = connection.execute(
+            """
+            SELECT
+                EXISTS(SELECT 1 FROM project_roots WHERE project_id = ?)
+                + EXISTS(SELECT 1 FROM project_scan_settings WHERE project_id = ?)
+                + EXISTS(SELECT 1 FROM project_snapshots WHERE project_id = ?)
+                + EXISTS(SELECT 1 FROM project_profiles WHERE project_id = ?)
+                + EXISTS(SELECT 1 FROM project_retention_tombstones WHERE project_id = ?)
+            """,
+            (project_id,) * 5,
+        ).fetchone()
+        if known is None or int(known[0]) < 1:
+            raise ProjectScanError("project_unavailable")
+
     def _require_available_root(
         self,
         connection: sqlite3.Connection,
@@ -824,6 +976,64 @@ class ProjectScanStore:
                 "SELECT * FROM project_profiles WHERE id = ?", (str(row["id"]),)
             ).fetchone(),
         )
+
+
+def _retention_candidates(
+    connection: sqlite3.Connection,
+    project_id: str,
+    cutoff_ms: int,
+) -> tuple[tuple[sqlite3.Row, ...], tuple[sqlite3.Row, ...], int, int]:
+    """Return purge-eligible rows after protecting current/referenced records."""
+    snapshots = tuple(
+        connection.execute(
+            """
+            SELECT * FROM project_snapshots
+            WHERE project_id = ?
+            ORDER BY completed_at, id
+            """,
+            (project_id,),
+        ).fetchall()
+    )
+    profiles = tuple(
+        connection.execute(
+            """
+            SELECT * FROM project_profiles
+            WHERE project_id = ?
+            ORDER BY created_at, id
+            """,
+            (project_id,),
+        ).fetchall()
+    )
+    initial_snapshots = {
+        str(row["id"])
+        for row in snapshots
+        if str(row["status"]) != "current" and int(row["completed_at"]) < cutoff_ms
+    }
+    initial_profiles = {
+        str(row["id"])
+        for row in profiles
+        if str(row["status"]) != "current" and int(row["created_at"]) < cutoff_ms
+    }
+    retained_snapshots = [row for row in snapshots if str(row["id"]) not in initial_snapshots]
+    retained_profiles = [row for row in profiles if str(row["id"]) not in initial_profiles]
+    protected_snapshot_ids = {str(row["snapshot_id"]) for row in retained_profiles} | {
+        str(row["superseded_by"]) for row in retained_snapshots if row["superseded_by"] is not None
+    }
+    protected_profile_ids = {
+        str(row["superseded_by"]) for row in retained_profiles if row["superseded_by"] is not None
+    }
+    eligible_snapshots = tuple(
+        row for row in snapshots if str(row["id"]) in initial_snapshots - protected_snapshot_ids
+    )
+    eligible_profiles = tuple(
+        row for row in profiles if str(row["id"]) in initial_profiles - protected_profile_ids
+    )
+    return (
+        eligible_snapshots,
+        eligible_profiles,
+        len(initial_snapshots & protected_snapshot_ids),
+        len(initial_profiles & protected_profile_ids),
+    )
 
 
 def _validate_profile_draft(draft: ProfileDraft) -> None:

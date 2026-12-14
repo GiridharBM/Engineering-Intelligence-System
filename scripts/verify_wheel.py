@@ -25,6 +25,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0010_approval_execution_recovery.py",
     "eis/storage/migrations/versions/0011_project_scan_history.py",
     "eis/storage/migrations/versions/0012_project_profiles.py",
+    "eis/storage/migrations/versions/0013_project_retention.py",
     "eis/core/project_roots.py",
     "eis/core/safe_access.py",
     "eis/core/project_tools.py",

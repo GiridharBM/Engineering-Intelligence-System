@@ -93,7 +93,7 @@ def test_migration_upgrade_from_0010_preserves_roots_and_adds_history(tmp_path: 
 
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0012_project_profiles"
+            "0013_project_retention"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM project_scan_settings").fetchone()[0] == 0
@@ -102,7 +102,7 @@ def test_migration_upgrade_from_0010_preserves_roots_and_adds_history(tmp_path: 
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-    assert {"project_snapshots_no_delete", "project_snapshots_lifecycle"} <= triggers
+    assert {"project_snapshots_retention_delete", "project_snapshots_lifecycle"} <= triggers
 
 
 def test_settings_create_update_noop_clear_and_validation(tmp_path: Path) -> None:
