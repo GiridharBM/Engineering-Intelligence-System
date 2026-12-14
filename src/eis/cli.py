@@ -45,10 +45,11 @@ from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
+from eis.core.project_scans import ProjectScanError, create_project_scan_snapshot
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
 from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
-from eis.core.repo_walker import WalkConfig, WalkError, walk_project
+from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.runtime import (
     PlanRecord,
     PlanStepRecord,
@@ -74,6 +75,7 @@ from eis.storage.plans import PlanStore
 from eis.storage.policy_decision_store import PolicyDecisionStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
+from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
 
 app = typer.Typer(no_args_is_help=True, help="Local-first engineering intelligence.")
@@ -578,6 +580,10 @@ def _project_store() -> ProjectRootStore:
     return _project_root_store(load_settings(require_provider=False))
 
 
+def _scan_store() -> ProjectScanStore:
+    return ProjectScanStore(default_database(load_settings(require_provider=False)))
+
+
 @project_app.command("register")
 def project_register(
     project_id: str = typer.Argument(...),
@@ -720,32 +726,130 @@ def project_scan(
         help="Name or POSIX relative-path glob to exclude; repeatable.",
     ),
 ) -> None:
-    """Run a bounded, read-only metadata scan of one registered root."""
+    """Run and persist one bounded metadata scan of a registered root."""
     try:
-        result = walk_project(
+        created = create_project_scan_snapshot(
             _project_store(),
+            _scan_store(),
             project_id,
-            WalkConfig(
+            walk_config=WalkConfig(
                 max_files=max_files,
                 max_depth=max_depth,
                 max_total_bytes=max_bytes,
                 exclude_patterns=tuple(exclude),
             ),
+            actor="user",
         )
     except WalkError as exc:
         typer.echo(f"project_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
     except ValueError:
         typer.echo("project_error: invalid_scan_config", err=True)
         raise typer.Exit(1) from None
+    result = created.walk_result
+    snapshot = created.snapshot
     typer.echo(
         f"project_id={result.project_id} "
+        f"scan_id={snapshot.scan_id} status={snapshot.status} "
         f"scan={'incomplete' if result.truncated else 'complete'} "
         f"files={result.file_count} directories={result.directories} "
         f"total_bytes={result.total_bytes} excluded={result.excluded} "
         f"case_collisions={len(result.case_collisions)} "
         f"limit_reason={result.limit_reason or 'none'}"
     )
+
+
+@project_app.command("labels")
+def project_labels(
+    project_id: str = typer.Argument(...),
+    label: list[str] = typer.Option([], "--label"),  # noqa: B008
+    clear: bool = typer.Option(False, "--clear"),
+) -> None:
+    """Show label counts or replace project labels; values are never printed."""
+    if label and clear:
+        typer.echo("project_error: invalid_project_settings", err=True)
+        raise typer.Exit(1)
+    try:
+        store = _scan_store()
+        if clear:
+            settings = store.clear_settings(project_id, labels=True, actor="user")
+        elif label:
+            settings = store.update_settings(project_id, labels=tuple(label), actor="user")
+        else:
+            settings = store.get_settings(project_id)
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={settings.project_id} labels={len(settings.labels)} "
+        f"exclusions={len(settings.exclusions)} version={settings.version}"
+    )
+
+
+@project_app.command("exclusions")
+def project_exclusions(
+    project_id: str = typer.Argument(...),
+    exclude: list[str] = typer.Option([], "--exclude"),  # noqa: B008
+    clear: bool = typer.Option(False, "--clear"),
+) -> None:
+    """Show exclusion counts or replace persisted exclusions; values are not printed."""
+    if exclude and clear:
+        typer.echo("project_error: invalid_project_settings", err=True)
+        raise typer.Exit(1)
+    try:
+        store = _scan_store()
+        if clear:
+            settings = store.clear_settings(project_id, exclusions=True, actor="user")
+        elif exclude:
+            settings = store.update_settings(project_id, exclusions=tuple(exclude), actor="user")
+        else:
+            settings = store.get_settings(project_id)
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={settings.project_id} labels={len(settings.labels)} "
+        f"exclusions={len(settings.exclusions)} version={settings.version}"
+    )
+
+
+@project_app.command("scans")
+def project_scans(
+    project_id: str = typer.Argument(...),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List persisted scan snapshots newest-first without roots or contents."""
+    try:
+        snapshots = _scan_store().list_snapshots(project_id, limit=limit, actor="user")
+    except ProjectScanError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("project_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    for snapshot in snapshots:
+        typer.echo(
+            f"scan_id={snapshot.scan_id} status={snapshot.status} "
+            f"created_at_ms={snapshot.created_at_ms} "
+            f"completed_at_ms={snapshot.completed_at_ms} "
+            f"truncated={str(snapshot.truncated).lower()} "
+            f"limit_reason={snapshot.limit_reason or 'none'} "
+            f"stale_reason={snapshot.stale_reason or 'none'} "
+            f"summary_hash={snapshot.summary_hash} "
+            f"config_hash={snapshot.config_hash}"
+        )
 
 
 @task_app.command("submit")

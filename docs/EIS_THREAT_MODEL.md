@@ -100,6 +100,9 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 detector leakage/exhaustion | Absolute paths, contents or unbounded evidence returned | Only admitted relative paths; invalid/oversized paths excluded; deterministic detection/evidence caps and explicit truncation |
 | M2 manifest parser abuse | Malicious JSON/TOML/text causes unbounded parse or leaks scripts/URLs | Allowlisted walker-admitted names only; safe-access reads; strict size/total/count/time/depth caps; duplicate-key rejection; validated names/versions; fixed summary fields only |
 | M2 manifest overclaim | Listed dependency treated as installed/resolved | Parser reports declared entries only; docs/tests state no installation, resolution or reproducibility is proven |
+| M2 settings/snapshot tampering | Direct DB write rewrites history or settings | Snapshot content triggers + one-current partial index; settings/snapshot writes are immediate transactions with chained audit events; broken chain rolls back |
+| M2 stale evidence reuse | Removed/replaced root or changed config presented as current | Settings change and root removal mark stale atomically; reads reconcile current snapshots; stale rows remain visible history, never resurfaced as current |
+| M2 persisted leakage | Labels, exclusions, contents or roots leak via audit/CLI | Audit payloads carry counts/hashes only; CLI prints counts/hashes/status; summaries exclude source/raw text/scripts/URLs/absolute roots |
 
 ### B3 — Model boundary
 

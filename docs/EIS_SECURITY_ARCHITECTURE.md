@@ -156,6 +156,12 @@ These are evidence-based heuristics, not guaranteed build/runtime truth: a manif
 
 Results contain validated dependency names/versions, fixed field names, relative provenance and content hashes only. Scripts, URLs, raw text, absolute paths and credentials are never extracted. A listed dependency does not prove installation or reproducibility. Results are in-memory and unpersisted in this slice.
 
+### 7.5 M2 persisted settings and scan snapshots
+
+Migration `0011_project_scan_history` adds per-project settings (validated labels/exclusions JSON with version/timestamps) and `project_snapshots` (scan ID, project ID, root SHA/identity hashes, lifecycle status, timestamps, component versions, configuration hash, bounded summary JSON/hash and truncation state). Snapshot rows are append-only: deletes abort and content columns are trigger-immutable; only `current -> superseded` and `current -> stale` lifecycle transitions are allowed, with at most one current row per project.
+
+Settings updates, snapshot creation/supersession and stale transitions write content-free audit-chain events in the same immediate transactions and fail closed on audit failure. Changing settings marks the current snapshot stale (`configuration_changed`); root removal marks it stale (`root_removed`) atomically; listing/reading reconciles missing/unavailable/replaced roots. Summaries contain counts, detection/manifest summaries and relative manifest provenance only — no source contents, raw manifests, scripts, absolute roots, remote URLs or credentials. Labels/exclusions are stored as user data but audit payloads and default CLI output contain counts/versions/hashes, never values. Retention/purge policy for snapshots remains later M2 work; history is never silently deleted by this slice.
+
 ## 8. Prompt-Injection Resistance (defence in depth)
 
 1. **Authority separation.** The model has no capability; it emits intents that policy evaluates.
