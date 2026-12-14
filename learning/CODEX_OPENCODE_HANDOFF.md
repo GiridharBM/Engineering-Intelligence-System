@@ -1259,7 +1259,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. Tombstone compaction/retention-of-tombstones is a future explicit decision. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `bfd256a`):** run `49322885474` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
