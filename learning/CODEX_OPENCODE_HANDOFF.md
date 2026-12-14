@@ -1265,6 +1265,8 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (handoff commit `96e589b`):** run `49328906617` completed with `conclusion=failure` solely because the macOS 3.12 test job was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed, including serve-smoke and T2 Linux. A fresh complete run for this handoff commit is verified separately.
 
+**Hosted result (handoff commit `0637c42`):** run `49332882080` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke and T2 Linux. The code-identical complete success remains run `49326639105` for `0592f06` (13/13); a fresh complete run for this handoff commit is verified separately.
+
 ---
 
 ## 2026-11-27 — OpenCode (M2 sixth slice: durable profiles from snapshots)
