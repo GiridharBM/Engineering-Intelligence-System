@@ -62,6 +62,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-049 | Fail-closed recovery for consumed approvals | Accepted |
 | ADR-050 | Optional S3 Object Lock audit-anchor sink | Accepted |
 | ADR-051 | Bounded read-only repository walker for M2 | Accepted |
+| ADR-052 | Bounded read-only Git metadata adapter for M2 | Accepted |
 
 ---
 
@@ -669,6 +670,26 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Do not add a database migration in this slice. Limits and exclusions are per invocation. Persisted labels, exclusions, scan timestamps, snapshots and profiles remain later M2 work and must use a new migration without rewriting `0005_project_roots`.
 
 **Consequences.** This closes the first M2 discovery slice without expanding M1 tools or M3/M5/M10 scope. The scan is metadata-only, so language/framework/build detection, manifest and lockfile parsing, the read-only Git adapter, incremental rescan, profile provenance and snapshot staleness remain M2 work. A removed or replaced root fails closed rather than returning partial data. The per-directory cap can mark a very wide flat directory incomplete. On Windows the documented `safe_access` identity/link swap window still applies. A local 50k-file fixture scan completed in 1.016 s (fixture creation excluded), well inside NFR-01's 60 s target; this is local benchmark evidence, not a hosted nightly benchmark. M2 is not complete.
+
+---
+
+## ADR-052 — Bounded read-only Git metadata adapter for M2
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** M2 profiles need repository identity and working-tree state without exposing source content, commit messages, remote URLs, credentials or filenames. The existing M1 `git.status` tool runs one bounded status command, but returns a raw branch header and is a model-invoked tool path. M2 needs a dedicated adapter with an explicit registered-project contract, richer repository-kind handling, strict decoding and aggregate counts only.
+
+**Decision.**
+- Add `eis.core.git_metadata.read_git_metadata(repository, project_id, config)`. The only project input is a registered project ID resolved through `ProjectRootRepository`; no caller or model path, subcommand or Git argument is accepted. The CLI also exposes this as `eis project git <project_id>` and prints only summary fields.
+- Verify the registered root before and after subprocess work. A missing or replaced root fails closed. A `.git` symlink, junction or non-regular/non-directory entry fails closed as `git_metadata_unsafe` before Git runs. A regular `.git` file (linked worktree/submodule) is allowed, with the boundary documented below.
+- Invoke Git only with a fixed argument vector and `shell=False`, at the verified root, with stdin closed and stderr discarded. Global options disable optional locks, fsmonitor, untracked cache, submodule summaries, automatic maintenance and automatic GC. The environment is reduced to platform essentials plus fixed Git safety variables; inherited `GIT_*` values such as `GIT_DIR` are not passed through. No `remote`, `log`, `config`, `checkout` or other arbitrary command is run.
+- Use only `rev-parse`, `symbolic-ref` and `status` in fixed forms. For non-bare roots, require `--show-toplevel` to equal the registered root, so a parent repository discovered above a subdir is reported as `git_root_mismatch`. Classify a normal repository, a linked worktree (absolute git dir differs from common dir) or a bare repository. Return `not_a_repository`, `git_unavailable`, `git_timeout`, `git_output_too_large`, `git_output_invalid`, `git_command_failed` or `git_metadata_unsafe` as stable content-free codes.
+- Apply one overall timeout budget across all commands (default 5 s, maximum 30 s) and a per-command output cap (default 1 MiB). Kill the child on timeout or overflow. Decode scalar metadata as strict UTF-8; invalid output fails closed. Status output is parsed as bytes and filenames are discarded.
+- Return only: project ID, repository kind, validated branch (or `none`), current commit SHA (40/64 lowercase hex, or `none` for an unborn HEAD), detached-HEAD flag, working-tree state (`clean`/`dirty`/`not_applicable`) and aggregate `changed`, `staged`, `unstaged`, `untracked` and `conflicted` counts. Never return commit messages, remote names/URLs, individual filenames, absolute paths or stderr. A credential-shaped branch is dropped rather than returned.
+- For linked worktrees, Git itself resolves the regular `.git` file and common directory, which may point to the main repository's admin area. The adapter anchors execution at the verified registered root and does not walk that admin area with the repository scanner. This is a documented subprocess boundary, not a traversal performed by EIS. The documented Windows root/link identity swap window still applies.
+- Do not add a migration. Git metadata is computed in memory per invocation and is not persisted in this slice. Snapshot/profile persistence remains later M2 work.
+
+**Consequences.** M2 can distinguish a repository, linked worktree and bare repository and record HEAD/working-tree aggregates without reading source content or exposing remotes/messages/filenames. Callers must handle `not_a_repository` and root-mismatch as fail-closed profile outcomes rather than partial profiles. A very dirty repository can exceed the status output cap and fail instead of returning partial counts. Language/framework/build detection, manifest/lockfile parsing, persisted labels/exclusions/snapshots and incremental rescan remain M2 work. M2 is not complete.
 
 ---
 

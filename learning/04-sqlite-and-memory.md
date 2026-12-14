@@ -162,6 +162,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | Durable task plans and ordered steps | Implemented in migration 0006 (ADR-043); hashes, statuses and guarded transitions only |
 | Read-only tool audit events | Implemented in hash chain; no separate tool-call projection |
 | M2 repository walker | In-memory metadata-only scan; no schema migration; persisted labels/exclusions/scan timestamps/snapshots remain planned |
+| M2 Git metadata adapter | In-memory branch/commit/repository-kind/aggregate working-tree metadata; no schema migration or persistence |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |

@@ -256,6 +256,7 @@ Audit payloads are redacted; the chain fields are always present. `GET /api/v1/a
 | `eis project add <path>` | `POST /project-roots` |
 | `eis project list` | `GET /projects` |
 | `eis project scan <id>` | `POST /projects/{id}/scan` |
+| `eis project git <id>` | No API route; local read-only Git metadata only |
 | `eis ask "..."` | `POST /sessions` + `POST /sessions/{id}/messages` |
 | `eis task show <id>` | `GET /tasks/{id}` |
 | `eis approvals` | `GET /approvals?status=pending` |

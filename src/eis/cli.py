@@ -42,6 +42,7 @@ from eis.core.audit_anchor import (
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.execution import ExecutionDenied, ExecutionGateway
+from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
@@ -622,6 +623,29 @@ def project_remove(project_id: str = typer.Argument(...)) -> None:
         typer.echo(f"project_error: not_registered: {project_id}", err=True)
         raise typer.Exit(1)
     typer.echo(f"project_id={project_id} status=removed")
+
+
+@project_app.command("git")
+def project_git(project_id: str = typer.Argument(...)) -> None:
+    """Show bounded, content-free Git metadata for one registered root."""
+    try:
+        metadata = read_git_metadata(_project_store(), project_id)
+    except GitMetadataError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={metadata.project_id} "
+        f"repository={metadata.repository_kind} "
+        f"branch={metadata.branch or 'none'} "
+        f"head_sha={metadata.head_sha or 'none'} "
+        f"detached_head={str(metadata.detached_head).lower()} "
+        f"working_tree={metadata.working_tree_state} "
+        f"changed_files={metadata.changed_files} "
+        f"staged_files={metadata.staged_files} "
+        f"unstaged_files={metadata.unstaged_files} "
+        f"untracked_files={metadata.untracked_files} "
+        f"conflicted_files={metadata.conflicted_files}"
+    )
 
 
 @project_app.command("scan")
