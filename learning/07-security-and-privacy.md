@@ -122,6 +122,8 @@ The M2 `eis project scan <id>` walker reuses the same root identity and safe-acc
 
 The M2 Git adapter (`eis project git <id>`) is narrower than the model `git.status` tool: it accepts only a registered project ID, verifies the root before/after, rejects a linked `.git` entry and a parent-repository top level, and runs fixed no-shell `rev-parse`/`symbolic-ref`/`status` commands with a scrubbed environment and discarded stderr. Timeout/output bounds and strict scalar decoding fail closed. It returns only repository kind, a validated branch, current commit, detached state and aggregate counts; commit messages, remotes, filenames and absolute paths are never returned. A linked worktree's regular `.git` file is resolved by Git at the verified root boundary and is not walked by EIS.
 
+The detector (`eis project detect <id>`) consumes only admitted walker paths. Languages use extension/specific-filename rules; frameworks/build systems use only recognized manifest/config filenames. Directory names and Git metadata are not evidence. Each detection carries relative evidence, a rule ID, confidence (`low`/`medium`/`high`) and detector version `repo-detect-v1`; mixed and conflicting signals are all reported. Caps bound detections, evidence per detection and total evidence; case collisions propagate without merging. Results are filename heuristics, not guaranteed build/runtime truth, and no contents or manifest bodies are read.
+
 The current privacy guard is a **repository** boundary, not a runtime file-access boundary. It scans tracked and untracked candidate files for private path patterns. The runtime path guard covers the four read-only tools described below plus the M2 metadata walker.
 
 ## Redaction

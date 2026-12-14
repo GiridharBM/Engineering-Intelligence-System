@@ -96,6 +96,8 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | M2 Git metadata leakage | Commit message, remote URL, filename or secret-shaped branch echoed | No commit/remote queries; status parsed as bytes and only aggregate counts returned; branch validated/redacted; stable error codes only |
 | M2 Git root substitution | Root replaced or parent repo discovered during Git call | Identity verified before and after; `.git` link/special entry rejected; non-bare top level must equal the registered root |
 | M2 Git worktree boundary | Linked worktree `.git` file/common dir resolves outside the checkout | Regular file allowed only; Git resolves its admin dir at the verified root boundary; scanner never walks that admin area; documented residual boundary |
+| M2 detector overclaim | Stale manifest or misleading extension treated as runtime truth | Filename-only heuristic with confidence/rule/evidence; no content/manifest parsing; conflicts reported together; documented non-truth |
+| M2 detector leakage/exhaustion | Absolute paths, contents or unbounded evidence returned | Only admitted relative paths; invalid/oversized paths excluded; deterministic detection/evidence caps and explicit truncation |
 
 ### B3 — Model boundary
 

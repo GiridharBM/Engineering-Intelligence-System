@@ -145,6 +145,7 @@ Current commands:
 | `eis project register/list/remove` | Explicitly registers, lists or removes local project roots without printing absolute paths |
 | `eis project scan <id>` | Bounded, read-only metadata walk of one registered root; default/per-invocation exclusions, deterministic limits and an incomplete reason; no file contents printed |
 | `eis project git <id>` | Bounded read-only Git metadata for one registered root; repository kind, validated branch, current commit and aggregate working-tree counts only; no remotes, commit messages, filenames or roots printed |
+| `eis project detect <id>` | Bounded filename heuristics for one registered root; CLI prints detection counts/rules/confidence only (core results carry relative evidence paths); no contents, roots or manifest parsing |
 | `eis consent list` / `grant` / `revoke` | Manages durable provider consent |
 | `eis audit verify` | Verifies the audit chain without printing payloads |
 | `eis privacy-check` | Scans candidate repository files for private paths, runtime data and secret-shaped values |
@@ -212,6 +213,7 @@ Secrets do not belong in configuration files. Provider keys come from environmen
 | Authenticated audit-event browsing | `GET /api/v1/audit/events`; bounded metadata-only pages, signed stable cursor, integrity status; `tests/test_api_audit_events.py` |
 | M2 bounded project scan | Implemented: registry-only root resolution, symlink/junction skipping, exclusions, file/depth/byte/per-directory limits, file/directory case-collision reporting and content-free summary; profiles/snapshots remain planned |
 | M2 Git metadata adapter | Implemented: fixed no-shell Git argv, scrubbed environment, overall timeout/output caps, strict decoding, root re-verification; repository/worktree/bare classification and aggregate counts only; no remotes/messages/filenames |
+| M2 filename detector | Implemented: admitted walker paths only, extension/manifest-filename rules, relative evidence, confidence/rule IDs, explicit truncation and case-collision propagation; heuristics only, no content/manifest parsing |
 | Authenticated project APIs, bootstrap and SSE | Planned (M1+/M10) |
 | Dashboard and IDE integration | Planned (M10) |
 

@@ -46,6 +46,7 @@ from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
+from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_walker import WalkConfig, WalkError, walk_project
 from eis.core.runtime import (
     PlanRecord,
@@ -646,6 +647,34 @@ def project_git(project_id: str = typer.Argument(...)) -> None:
         f"untracked_files={metadata.untracked_files} "
         f"conflicted_files={metadata.conflicted_files}"
     )
+
+
+@project_app.command("detect")
+def project_detect(project_id: str = typer.Argument(...)) -> None:
+    """Show bounded filename-based detection summaries for one registered root."""
+    try:
+        result = detect_project(_project_store(), project_id)
+    except WalkError as exc:
+        typer.echo(f"project_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"project_id={result.project_id} detector={DETECTOR_VERSION} "
+        f"detections={len(result.detections)} "
+        f"scan={'incomplete' if result.scan_truncated else 'complete'} "
+        f"scan_limit_reason={result.scan_limit_reason or 'none'} "
+        f"truncated={str(result.truncated).lower()} "
+        f"limit_reason={result.limit_reason or 'none'} "
+        f"unknown_files={result.unknown_files} "
+        f"invalid_files={result.invalid_files} "
+        f"case_collisions={len(result.case_collisions)}"
+    )
+    for detection in result.detections:
+        typer.echo(
+            f"kind={detection.kind} name={detection.name} "
+            f"confidence={detection.confidence} rule={detection.rule_id} "
+            f"evidence={detection.evidence_count} "
+            f"truncated={str(detection.truncated).lower()}"
+        )
 
 
 @project_app.command("scan")
