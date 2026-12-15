@@ -72,6 +72,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-059 | Bounded bearer-authenticated M2 project API | Accepted |
 | ADR-060 | Hosted nightly NFR-01 benchmark (absolute 60 s threshold) | Accepted |
 | ADR-061 | M3 incident knowledge v1: classified text, versioned signatures, evidence-gated verification | Accepted |
+| ADR-062 | Local-only FTS5 incident index with safe query grammar | Accepted |
 
 ---
 
@@ -859,6 +860,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Writes are transactional with content-free chained audit events (`knowledge_incident_created`, `knowledge_incident_verified`); broken chains/failing sinks roll back with no partial state, following existing store patterns. Incident text is untrusted data and is never executed.
 
 **Consequences.** Later M3 slices can add FTS/ECS/retrieval over the normalized text and must handle `signature_version`/`norm_version` coexistence rather than rewriting history. Splitting root causes/solutions into their own tables (per the aspirational schema) is deferred until retrieval needs it. M3 is not complete: retrieval Recall@5, ECS invariants, reuse assessment, PAM and Obsidian remain future slices.
+
+---
+
+## ADR-062 — Local-only FTS5 incident index with safe query grammar
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Incident knowledge needs local full-text retrieval before ECS scoring/RRF reuse assessment, but indexed text is private incident data (A3/C2): queries and text must never reach providers, APIs, logs, audit payloads or telemetry, lifecycle/verification semantics must not change, and FTS5 availability varies by SQLite build.
+
+**Decision.**
+- Add migration `0015_incident_fts` only: an external-content FTS5 table `incidents_fts` over exactly the five approved private text columns (`title_norm`, `symptom_norm`, `error_norm`, `root_cause_norm`, `solution_norm`) with `tokenize='unicode61 remove_diacritics 1'`, a transactional `'rebuild'` backfill of existing rows, and insert/update/delete synchronization triggers. FTS5 is required: on a build without it the migration CREATE fails fail-closed rather than leaving a partial index. Incident immutability/verification semantics are unchanged (the update trigger only re-syncs identical text on the permitted state transition; the existing no-delete trigger means the delete path is inert until a future retention decision).
+- Bounded local CLI `eis knowledge search "<terms>" [--project ID] [--limit N]` only. Safe grammar (`incident-search-v1`): 1–16 literal terms (≤64 chars each, ≤512-char query) of letters/digits/`_`/`-`, combined as quoted-phrase AND; FTS operators, quotes, colons, asterisks, parentheses and column filters are rejected with a content-free code, never passed through. SQL is parameterized; execution is bounded by a 5-second SQLite progress-handler deadline, result limit 1–100, and deterministic ordering (`rank`, `created_at DESC`, `id DESC`).
+- Scoping is explicit: `--project` restricts to that registered ID (a filter, never a path; unknown IDs simply match nothing, malformed IDs are rejected); omitting it searches all local incidents — documented cross-project behavior for the single local user, with no scope ever widened silently.
+- Results expose only safe metadata (incident ID, state, project ID, signature hash, timestamp, bounded rank). Private text remains available only through `incident show --text`. Search appends no audit event and persists no query; missing/corrupt indexes and unavailable FTS5 fail closed with `incident_index_unavailable`, timeouts with `search_timeout`, neither leaking SQL, text, paths or query content.
+- Sensitivity note: FTS shadow tables contain the same private text/token data as the incidents table and backups of the database therefore carry the same classification; users must not store secrets in incident text (no secret detection is claimed).
+
+**Consequences.** Local retrieval works over normalized incident text with deterministic, bounded, private behavior on verified SQLite builds (local 3.53.1; CI matrix exercises 0015 on Ubuntu/Windows/macOS). ECS scoring, RRF/applicability retrieval and reuse assessment remain later slices and must consume this bounded metadata/rank surface rather than raw queries to providers. M3 is not complete.
 
 ---
 

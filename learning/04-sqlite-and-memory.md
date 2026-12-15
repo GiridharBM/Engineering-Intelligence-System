@@ -171,6 +171,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M2 incremental rescan | No schema change: baseline binding (scan ID/summary hash/mode/counts) lives in the snapshot summary `incremental` block under the existing append-only triggers; fresh walker metadata is ground truth, manifest reuse is hash-verified, uncertainty falls back to full scan |
 | M2 project API | No schema change: HTTP reads/writes go through the existing root/scan stores (reconciliation + audit transactions preserved); cursors are HMAC-signed with the local token and bind project/kind/head item; no new tables or migrations |
 | M3 incident knowledge v1 | Migration 0014: content-immutable `incidents` (normalized private text, versioned signature/norm versions, hypothesised→verified lifecycle trigger) + append-only `incident_verifications`; metadata-only audit payloads; registered-project validation in the store transaction |
+| M3 incident FTS5 index | Migration 0015: external-content `incidents_fts` (unicode61, diacritic-insensitive) + rebuild backfill + sync triggers; shadow tables carry private-text sensitivity; search is parameterized, project-filtered, deadline-bounded and never audits queries |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |

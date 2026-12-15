@@ -130,6 +130,8 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Memory poisoning | Injected "verified" incident | Verified state requires run evidence; user confirmation |
 | Incident text leakage | Private incident text (logs, errors, fixes) echoed to audit payloads, default CLI output or an external provider | Metadata-only audit/default output; text stored locally only, shown with explicit `--text`; no provider/FTS in foundation slice; bounded inputs with content-free errors |
 | Verified-without-evidence | Fix labelled verified with no recorded run/review | Capture always `hypothesised`; verified only via appended verification row (run/execution requires evidence hash) in the same audit transaction; append-only triggers |
+| FTS query injection / leakage | Crafted query escapes scope, injects operators, or leaks private text via results/logs/audit | Literal-term grammar rejects operators/quotes/colons/asterisks; parameterized MATCH; project filter enforced in SQL; metadata-only results; queries never persisted, audited or logged; bounded length/terms/time/results |
+| FTS shadow-table exposure | Index copies of private incident text treated as non-sensitive in backups/exports | Shadow tables documented as same-classification private data inside the local DB; no export/provider path in this slice; existing no-secrets warning retained |
 
 ### B5 — Skills
 

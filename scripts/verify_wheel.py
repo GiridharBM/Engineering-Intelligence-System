@@ -27,6 +27,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0012_project_profiles.py",
     "eis/storage/migrations/versions/0013_project_retention.py",
     "eis/storage/migrations/versions/0014_incident_knowledge.py",
+    "eis/storage/migrations/versions/0015_incident_fts.py",
     "eis/core/incidents.py",
     "eis/storage/incidents.py",
     "eis/core/project_roots.py",
