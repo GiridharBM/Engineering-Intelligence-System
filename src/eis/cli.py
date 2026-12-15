@@ -93,6 +93,11 @@ from eis.core.runtime import (
     SessionTaskRuntime,
     TaskRecord,
 )
+from eis.core.skill_packages import (
+    SkillPackageError,
+    SkillPackageRecord,
+    quarantine_and_validate,
+)
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
     PolicyEngine,
@@ -115,6 +120,7 @@ from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
 from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
+from eis.storage.skills import SkillPackageStore
 
 app = typer.Typer(no_args_is_help=True, help="Local-first engineering intelligence.")
 consent_app = typer.Typer(no_args_is_help=True, help="Manage durable provider consent.")
@@ -149,6 +155,10 @@ obsidian_app = typer.Typer(
     no_args_is_help=True, help="One-way local Obsidian projection (SQLite authoritative)."
 )
 app.add_typer(obsidian_app, name="obsidian")
+skill_app = typer.Typer(
+    no_args_is_help=True, help="Validate and quarantine skill packages (never executes)."
+)
+app.add_typer(skill_app, name="skill")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
 app.add_typer(audit_app, name="audit")
@@ -1732,6 +1742,77 @@ def obsidian_list(
         )
     if not rows:
         typer.echo("results=0")
+
+
+def _skill_package_store() -> SkillPackageStore:
+    return SkillPackageStore(default_database(load_settings(require_provider=False)))
+
+
+def _echo_skill_package(record: SkillPackageRecord) -> None:
+    typer.echo(
+        f"package_id={record.package_id} package_hash={record.package_hash} "
+        f"name={record.name or 'none'} version={record.version or 'none'} "
+        f"trust={record.trust_class} status={record.status} "
+        f"entries={record.entry_count} bytes={record.total_bytes} "
+        f"parser={record.parser_version} validator={record.validator_version} "
+        f"report_hash={record.report_hash} created_at_ms={record.created_at_ms}"
+    )
+    for stage in record.stages:
+        typer.echo(f"stage={stage.stage} status={stage.status} code={stage.code or 'none'}")
+
+
+@skill_app.command("validate")
+def skill_validate(
+    package: Path = typer.Argument(..., help="Local skill package ZIP to quarantine."),  # noqa: B008
+) -> None:
+    """Quarantine and validate one package inertly; never executes it."""
+    try:
+        settings = load_settings(require_provider=False)
+        record, _report = quarantine_and_validate(
+            package,
+            settings.data_dir / "skill-quarantine",
+            _skill_package_store(),
+            actor="user",
+        )
+    except SkillPackageError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_skill_package(record)
+
+
+@skill_app.command("quarantine")
+def skill_quarantine(
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List quarantined skill packages newest-first (codes/counts only)."""
+    try:
+        records = _skill_package_store().list_packages(limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for record in records:
+        _echo_skill_package(record)
+    if not records:
+        typer.echo("results=0")
+
+
+@skill_app.command("status")
+def skill_status(
+    package_id: str = typer.Argument(...),
+) -> None:
+    """Show one quarantined package's validation provenance summary."""
+    try:
+        record = _skill_package_store().get_package(package_id)
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    _echo_skill_package(record)
 
 
 @task_app.command("submit")

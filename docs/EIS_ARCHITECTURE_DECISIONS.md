@@ -78,6 +78,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-065 | Evidence-backed reuse assessment: persisted, hypothesis-only, fail-closed on unusable profiles | Accepted |
 | ADR-066 | Optional PAM adapter: EIS-defined contract, null default, consent-gated HTTP | Accepted |
 | ADR-067 | One-way Obsidian projection: vault-confined, drift-guarded, archive-not-delete | Accepted |
+| ADR-068 | Non-executing M4 skill packages: strict SKILL.md/manifest schemas, quarantine-first validation | Accepted |
 
 ---
 
@@ -969,6 +970,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - `preview` computes outcomes (created/updated/unchanged/drift/blocked) writing neither files nor state; default output shows basenames, entity IDs, outcomes and safe codes only. No watcher, scheduler, network/PAM/API paths.
 
 **Consequences.** The vault is a safe, reproducible view of selected knowledge with tamper-evident drift detection, while SQLite remains the sole authority. Project-map/ADR-summary/readiness note kinds in §8 remain future work; this slice exports incident and reuse-assessment summaries only. M3 deliverables are now all implemented as slices; milestone completion/retrospective remains an owner decision.
+
+---
+
+## ADR-068 — Non-executing M4 skill packages: strict SKILL.md/manifest schemas, quarantine-first validation
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** M4 must eventually install and execute skills safely (SEC-08), but this first slice establishes only the inert foundation: a package format, Agent Skills-compatible parsing, strict EIS manifest/permissions, and quarantine. Nothing may execute, install dependencies, call the network, or grant capabilities — in particular `project.write` belongs exclusively to the digest-bound approval gateway and can never be granted by package metadata.
+
+**Decision.**
+- Package format: a ZIP (≤8 MiB) containing root `SKILL.md` and root `eis-manifest.json`. `SKILL.md` uses a strict documented subset (`skill-md-v1`): UTF-8, ≤64 KiB, frontmatter delimited by `---`, ≤64 frontmatter lines, scalar fields only from {name, description, license, compatibility}; duplicates, unknown fields and security-sensitive fields (`allowed-tools`, `tools`, `permissions`, `capabilities`) are rejected with content-free codes. `name` must match `^[a-z0-9][a-z0-9-]{0,63}$` and `description` is required.
+- EIS manifest (`eis-skill-manifest-v1`) is strict JSON with exact keys {manifest_version, name, version, capabilities, entrypoint?}: semver version, ≤20 unique capabilities, entrypoint a contained relative path (or null). Requestable capabilities are an allowlist of non-granting reads/proposals (`project.read`, `project.verify`, `security.scan`, `knowledge.read/write`, `skill.invoke`, `tool.invoke`, `audit.read`, `approval.request`); reserved capabilities (`project.write`, `secret.read`, `policy.write`, `approval.grant`, `skill.grant_capability`, `skill.install`, any `net.egress`) and wildcards/unknown values are rejected. Requesting never grants.
+- Archive inspection treats every entry as untrusted: raw names (via `orig_filename`, so Windows backslash conversion cannot hide separators) reject absolute/drive/UNC/traversal/backslash/control forms, duplicates and case collisions, symlink/special-file modes, encrypted entries, >200 entries, >8 MiB per file or >32 MiB total, and compression-ratio bombs. Only pre-validated regular entries are copied under a fresh quarantine directory (`<data>/skill-quarantine/<hash16>-<rand8>/package.zip` + `files/`), with resolved containment and link checks; the outer archive is size-capped before hashing and nothing is extracted outside quarantine.
+- Validation stages V1–V9 (archive safety, SKILL.md, manifest schema, capability policy, cross-consistency incl. name match and entrypoint presence, quarantine containment, trust classification, persistence, report binding) produce a deterministic content-free report hash. Trust classes are `quarantined-invalid`, `quarantined-declarative` (no entrypoint) and `quarantined-executable` (entrypoint present) — all quarantined; this slice has no activation or execution path.
+- Provenance persists append-only (migration `0019_skill_packages`): package hash (unique, idempotent revalidation returns the existing row and discards the duplicate quarantine copy), name/version, trust, status (only `quarantined` is written; `installed`/`revoked` are schema values for later slices), quarantine relative path, parser/validator versions, entry/total counts, requested capabilities, stage results, and report hash — written atomically with a content-free `skill_package_quarantined` audit event. Failed state writes remove the just-created quarantine directory; broken chains roll back with no partial record. Reports/errors/output never echo package text, paths outside quarantine, or secrets.
+- CLI is validate/quarantine/status only (`eis skill validate|quarantine|status`). No activate/execute/API routes, dependency installation, network or provider calls.
+
+**Consequences.** A standard Agent Skills package loads with EIS metadata while malicious archives are contained and evidence-bound, and no package can influence execution or permissions. Later M4 slices (activation, grants with intersection/revocation, T2 evaluation, execution recording, built-in declarative skills) must build on this registry without weakening V1–V9 or the reserved-capability rules. M4 is not complete.
 
 ---
 
