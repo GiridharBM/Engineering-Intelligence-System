@@ -69,6 +69,7 @@ from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse
 from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
 from eis.core.repo_walker import WalkConfig, WalkError
+from eis.core.retrieval import RetrievalTarget, derive_target_from_profile, retrieve_incidents
 from eis.core.runtime import (
     PlanRecord,
     PlanStepRecord,
@@ -1285,6 +1286,109 @@ def knowledge_incident_scores(
         raise typer.Exit(1) from None
     for score in scores:
         _echo_score(score)
+
+
+@knowledge_app.command("retrieve")
+def knowledge_retrieve(
+    query: str = typer.Argument(..., help="Quoted local search text; never stored or audited."),
+    project: str | None = typer.Option(None, help="Restrict candidates to one project ID."),
+    target_project: str | None = typer.Option(
+        None, "--target-project", help="Derive target context from its current profile."
+    ),
+    applicability: str = typer.Option("unknown"),
+    stack: str | None = typer.Option(None, help="Explicit target stack token."),
+    version: str | None = typer.Option(None, help="Explicit target version token."),
+    framework: str | None = typer.Option(None, help="Explicit target framework token."),
+    framework_major: int | None = typer.Option(None, "--framework-major", min=0, max=999),
+    signature: str | None = typer.Option(None, "--signature", help="Exact signature hash source."),
+    error_code: str | None = typer.Option(None, "--error-code"),
+    state: str | None = typer.Option(None, help="hypothesised|verified structured filter."),
+    since_ms: int | None = typer.Option(None, "--since-ms", min=1),
+    allow_analogous: bool = typer.Option(False, "--allow-analogous"),
+    require_exact: bool = typer.Option(False, "--require-exact"),
+    limit: int = typer.Option(10, min=1, max=50, help="Top-k results."),
+    pool: int = typer.Option(50, min=1, max=200, help="Per-source candidate pool."),
+) -> None:
+    """Retrieve incidents locally (RRF + ECS rerank); read-only, metadata only."""
+    try:
+        explicit = TargetApplicability(
+            level=applicability,  # type: ignore[arg-type]
+            stack=stack,
+            version=version,
+        )
+        target: RetrievalTarget
+        if target_project is not None:
+            try:
+                profile = _scan_store().get_current_profile(target_project, actor="user")
+            except ProjectScanError:
+                profile = None
+            if profile is not None and profile.status == "current":
+                target = derive_target_from_profile(
+                    profile,
+                    ecs=explicit,
+                    framework=framework,
+                    framework_major=framework_major,
+                )
+            else:
+                target = RetrievalTarget(
+                    ecs=explicit,
+                    framework=framework,
+                    framework_major=framework_major,
+                    source="profile_unavailable",
+                )
+        elif explicit.level != "unknown" or stack or version or framework or framework_major:
+            target = RetrievalTarget(
+                ecs=explicit,
+                framework=framework,
+                framework_major=framework_major,
+                source="explicit",
+            )
+        else:
+            target = RetrievalTarget()
+        result = retrieve_incidents(
+            _incident_store(),
+            query,
+            scope_project_id=project,
+            target=target,
+            signature_hash=signature,
+            error_code=error_code,
+            state_filter=state,
+            since_ms=since_ms,
+            top_k=limit,
+            pool_size=pool,
+            allow_analogous=allow_analogous,
+            require_exact=require_exact,
+        )
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("knowledge_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    counts = result.candidate_counts
+    typer.echo(
+        f"target_source={result.target_source} "
+        f"target_context_hash={result.target_context_hash} "
+        f"candidates_fts={counts.get('fts', 0)} "
+        f"candidates_signature={counts.get('signature', 0)} "
+        f"candidates_structured={counts.get('structured', 0)} "
+        f"candidates_merged={counts.get('merged', 0)} "
+        f"excluded_applicability_unknown={result.excluded_counts.get('applicability_unknown', 0)} "
+        f"excluded_applicability_mismatch={result.excluded_counts.get('applicability_mismatch', 0)}"
+    )
+    for hit in result.hits:
+        sources = ",".join(f"{name}:{rank}" for name, rank in hit.sources)
+        typer.echo(
+            f"incident_id={hit.incident_id} state={hit.state} "
+            f"project_id={hit.project_id or 'none'} "
+            f"signature_hash={hit.signature_hash} created_at_ms={hit.created_at_ms} "
+            f"sources={sources} rrf={hit.rrf_score:.6f} text={hit.text_score:.6f} "
+            f"ecs={hit.ecs.ecs:.2f} v={hit.ecs.v:.6f} e={hit.ecs.e:.6f} "
+            f"a={hit.ecs.a:.6f} r={hit.ecs.r:.6f} basis={hit.ecs.basis} "
+            f"ecs_source={hit.ecs.source}"
+        )
+    if not result.hits:
+        typer.echo("results=0")
 
 
 @task_app.command("submit")

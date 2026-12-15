@@ -132,6 +132,8 @@ Rules:
 
 - Lexical retrieval is always available and is the baseline.
 - PAM results are candidates, not facts. A PAM-only hit is labeled `semantic_only`.
+
+**Implemented subset (ADR-064).** Local `eis knowledge retrieve` runs FTS + exact signature/error-code + structured candidates (no PAM), fuses them with RRF k=60 (deduplicated by incident ID), reranks with ECS (persisted matched-context score, else ephemeral compute; retrieval is read-only), then applies hard applicability filtering from explicit or current-profile-derived target context — exclusions are counted (`applicability_unknown`/`applicability_mismatch`), never silent. text_score = min(1, RRF*61); ordering is (final, RRF, created_at DESC, id ASC); top-k default 10/max 50, pool default 50/max 200.
 - Hard applicability filters never drop a result silently; excluded results are counted and reported.
 - Retrieval logs record query hash, filters, index version and latency, but not raw private content in audit payloads.
 - Empty results are a valid outcome; the agent must not invent a precedent.

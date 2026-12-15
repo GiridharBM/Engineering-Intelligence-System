@@ -74,6 +74,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-061 | M3 incident knowledge v1: classified text, versioned signatures, evidence-gated verification | Accepted |
 | ADR-062 | Local-only FTS5 incident index with safe query grammar | Accepted |
 | ADR-063 | Persisted deterministic ECS scores from recorded facts only | Accepted |
+| ADR-064 | Local lexical/structured retrieval: RRF fusion, ECS rerank, counted applicability exclusions | Accepted |
 
 ---
 
@@ -896,6 +897,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - CLI `eis knowledge incident score|scores` is summary-first (components/basis/versions/hash only, no incident text), computed-on-explicit-command only; no audit event is written for reads, and no RRF/retrieval/PAM/Obsidian/provider work is included.
 
 **Consequences.** Scores stored today are reproducible from their recorded facts/context and remain valid explanations when evidence or rules change (new rows, `ecs-v1` coexistence via the version column). The E=1.0/0.8 tiers and non-unknown A tiers require future provenance (evidence records / stack fields) rather than inference. M3 is not complete: ECS invariants are table-tested at component level, but retrieval ranking consumption remains a later slice.
+
+---
+
+## ADR-064 — Local lexical/structured retrieval: RRF fusion, ECS rerank, counted applicability exclusions
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Memory §5 defines candidate generation (FTS5, structured filters, optional PAM), RRF merge (k=60), rerank 0.6*text+0.4*ECS, then hard applicability filtering with counted exclusions. This slice implements the local lexical/structured subset only: no PAM/semantic path, and the v1 incident schema has no stack/version fields, so applicability cannot be read from incident prose.
+
+**Decision.**
+- No migration. `eis.core.retrieval.retrieve_incidents` is read-only and writes nothing (no audit events, no persisted scores): missing/context-mismatched ECS values are computed ephemerally from recorded facts via the pure ECS computation and labelled `computed` (or `fallback` when the verified-state invariant would reject, recomputed without the verified claim); matching persisted scores (same target-context hash) are labelled `matched` and never substituted across contexts.
+- Candidate sources, each capped at the pool size (default 50, max 200): `fts` via the existing bounded FTS5 grammar/deadline; `signature` via exact signature-hash and/or validated error-code lookup; `structured` via newest incidents honoring explicit project-scope/state/since filters. Sources are fused with Reciprocal Rank Fusion k=60 and deduplicated by incident ID with merged per-source ranks as provenance. text_score = min(1, RRF*61); final = 0.6*text_score + 0.4*(ECS/100); deterministic ordering (final, RRF, created_at DESC, id ASC); top-k default 10, max 50.
+- Target context binds either explicit validated stack/version/framework tokens or a target project's current profile (derived stack = first profile language token, framework = first framework token, framework major = leading integer of the matching dependency version; explicit tokens win per field). Stale/missing profiles degrade to `profile_unavailable` with explicit tokens only. Applicability is never inferred from incident prose and no root paths or model authority are accepted.
+- Hard applicability filtering runs after reranking and never drops silently: with a target context present, a candidate passes only with a persisted score for that exact context hash asserting `exact`/`same_stack_different_version` (or `analogous` with `--allow-analogous`; `exact` only under `--require-exact` or when a framework major is required), otherwise it is counted under `applicability_unknown` or `applicability_mismatch` in the result summary. Without target context nothing is filtered. `--project` scope is a hard SQL-level filter for every source; unscoped retrieval is the documented local cross-project mode.
+- Output is metadata only (IDs, state, project, signature hash, timestamps, source ranks, RRF/text scores, full ECS breakdown) — no incident text, queries, roots or dependency values; queries are never persisted/audited/logged. Empty results are valid and no candidate is labelled a recommended fix. CLI: `eis knowledge retrieve`.
+
+**Consequences.** Retrieval ranking is reproducible from recorded facts and respects the documented pipeline order, with the honest limitation that hard applicability currently keys off context-bound score assertions (incident stack fields do not exist yet) — candidates without such scores are counted exclusions, not silent drops or inferred passes. Reuse assessment, PAM and Obsidian remain later slices. M3 is not complete.
 
 ---
 

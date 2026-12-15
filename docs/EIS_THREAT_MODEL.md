@@ -133,6 +133,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | FTS query injection / leakage | Crafted query escapes scope, injects operators, or leaks private text via results/logs/audit | Literal-term grammar rejects operators/quotes/colons/asterisks; parameterized MATCH; project filter enforced in SQL; metadata-only results; queries never persisted, audited or logged; bounded length/terms/time/results |
 | FTS shadow-table exposure | Index copies of private incident text treated as non-sensitive in backups/exports | Shadow tables documented as same-classification private data inside the local DB; no export/provider path in this slice; existing no-secrets warning retained |
 | ECS provenance inflation | Score implies run/artifact evidence or applicability that was never recorded | Facts mapped only from verification rows + explicit hashed target context; hash alone caps E at user-statement; verified-with-V<1.0 rejected; conservative defaults documented in ADR-063 |
+| Retrieval scope escape / silent filtering | Cross-project leakage, wrong-context ECS reuse, or applicability drops hidden from the operator | Scope filter applied in every candidate source; scores matched by exact target-context hash or recomputed ephemerally (labelled); hard-filter exclusions counted with codes (ADR-064); read-only retrieval writes nothing |
 
 ### B5 — Skills
 

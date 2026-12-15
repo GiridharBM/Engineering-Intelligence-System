@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 fourth slice: local RRF retrieval with ECS rerank)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read EIS_MEMORY_ARCHITECTURE.md §§4–6, ADR-061–063, and the incident/FTS/ECS/profile contracts. No migration was needed (retrieval is read-only over existing tables). Added `eis.core.retrieval` and CLI `eis knowledge retrieve` (ADR-064). Candidate sources (each pooled ≤200, default 50): `fts` via the existing bounded grammar/deadline, `signature` via exact signature-hash and/or validated error-code, `structured` via scoped/state/since-filtered recency. Fusion is Reciprocal Rank Fusion k=60, deduplicated by incident ID with merged per-source ranks as provenance; text_score=min(1, RRF*61); final=0.6*text+0.4*ECS/100; deterministic ties (final, RRF, created DESC, id ASC); top-k default 10/max 50. ECS per hit: newest persisted score with the exact target-context hash (`matched`), else ephemeral `compute_ecs` from recorded facts (`computed`), else a documented hypothesised-state fallback (`fallback`) — retrieval never persists scores or writes audit events, resolving the read-only requirement against the ECS service's persistence. Applicability binds to explicit validated stack/version/framework tokens or a target project's current profile (language→stack token, framework token, dependency-version leading major; explicit wins per field; stale/missing profile → `profile_unavailable`); it is never inferred from incident prose and accepts no root paths. Hard filtering after rerank: with context present, candidates need a matching-context score asserting exact/same-stack (analogous only with `--allow-analogous`; exact only under `--require-exact`/framework-major), else counted `applicability_unknown`/`applicability_mismatch` — never silent. `--project` scope is enforced in every source (unscoped = documented local cross-project). Output is metadata + breakdowns only; queries/text/sentinels/roots never enter output, audit, logs or errors; empty results are valid and nothing is labelled a recommended fix. No PAM/reuse/Obsidian/API/provider work.
+
+**Tests:** `tests/test_incident_retrieval.py` (9 tests) covers synthetic-corpus Recall@5 (=1.0, relevant set exactly top-3), RRF math recomputation, signature/error-code sources and dedup merging, deterministic ties/limits/empty DB, project-scope isolation, applicability pass/exclude counting (exact/same-stack/require-exact), ECS matched/computed/fallback sources with breakdowns, profile-field derivation (stack/framework/major), no-writes verification (incident/score/audit counts unchanged), and CLI privacy + `profile_unavailable` behavior.
+
+**Verify (local):** focused `tests/test_incident_retrieval.py` → **9 passed**; full `pytest -q` → **544 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 137 files; `mypy src` → 77 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (retrieval module asserted; no migration); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** reuse assessment, PAM adapter, Obsidian projection; evidence-table provenance for E tiers and incident stack fields for direct applicability. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 third slice: deterministic ECS scores)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

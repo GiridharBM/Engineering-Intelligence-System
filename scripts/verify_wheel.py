@@ -31,6 +31,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0016_incident_scores.py",
     "eis/core/incidents.py",
     "eis/core/ecs.py",
+    "eis/core/retrieval.py",
     "eis/storage/incidents.py",
     "eis/core/project_roots.py",
     "eis/core/safe_access.py",
