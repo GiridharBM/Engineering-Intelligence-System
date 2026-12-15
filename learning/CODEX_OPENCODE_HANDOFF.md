@@ -1245,6 +1245,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M2 tenth slice: hosted nightly NFR-01 benchmark)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the NFR-01 definition (`docs/EIS_PRODUCT_SPEC.md`: cold 50k-file scan ≤60 s on a 4-core laptop, excluding dependency downloads), the M2 roadmap, the existing gated local walker benchmark (walker-only, fixture creation excluded, 1.719 s locally on re-run), walker limits, and `ci.yml` conventions (SHA-pinned actions, least-privilege permissions, timeouts, no secrets). No threshold or walker limit was changed and no product code/migration was touched. Added `scripts/benchmark_nfr01.py`: deterministically generates a synthetic 50,000-file fixture (100×500; 40 `.py`; 5 allowlisted manifests; filenames/metadata only — no secrets, `.env`, credentials or real contents), registers it, and times the real scan path (bounded walker + detector + manifest parsing + audit-atomic snapshot) plus durable profile derivation in a fresh process, then a warm repeat that must match summaries/hashes exactly. Fixture creation is timed/reported separately and excluded from the asserted elapsed, matching the existing local convention; no network/downloads. Assertions: exact file/directory counts, no truncation or limit reason, zero manifest issues, exact manifest count, determinism, cold scan+profile ≤60.0 s. The result JSON (environment, fixture params, creation/scan/profile/warm timings, threshold, checks, hashes, counts) contains no absolute paths; the fixture is deleted afterwards. Added `.github/workflows/nfr01.yml`: nightly schedule (`23 4 * * *`) + manual `workflow_dispatch` only (never pull-request/push), `contents: read`, 20-minute timeout, non-cancelling concurrency, full-SHA-pinned actions (upload-artifact v7.0.2 `cf430e030ddbb5b0abf93d22962f4752f3646cd9` verified via GitHub API), no repository secrets, credentials not persisted; publishes only `benchmark-result/nfr01-result.json` as a 30-day artifact (`if: always()`) plus a step summary. Hosted timing is ubuntu-latest runner-class evidence, not a universal guarantee; the absolute-threshold gate only is asserted (no stored regression baseline).
+
+**Local evidence:** script run locally (Windows, Python 3.12.13): **pass**, cold scan+profile **6.062 s** (scan 6.042 s, profile 0.020 s), warm 6.233 s, fixture creation 40.917 s (excluded, reported), 50,000 files, truncated=false, manifests 5, issues 0, deterministic hashes (`summary_hash b2ba9a83…`). Existing gated walker test re-run intact: 1.719 s walker-only.
+
+**Tests:** `tests/test_nfr01_benchmark.py` covers fixture determinism (path/hash maps identical across builds), result schema (keys, 64-hex hashes, no absolute tmp paths, JSON round-trip) and fail-not-raise reporting (zero threshold, truncated walk) without timing assertions; workflow invariants (schedule/manual only, no PR/push triggers, read-only permissions, timeout, concurrency, no secrets/`.env`, persisted-credential-free checkout, full-SHA action pins with version comments, result-only upload path); and that `ci.yml` contains no benchmark/timing gate.
+
+**Verify (local):** focused benchmark+workflow+walker selection → **12 passed, 1 skipped** (gated perf intact); full `pytest -q` → **503 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 126 files; `mypy src` → 70 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (script/workflow are repo files, no packaged-resource change needed); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M2:** milestone completion declaration + retrospective (owner decision); all roadmap slices now have implementation evidence. M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M2 ninth slice: bounded project API)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

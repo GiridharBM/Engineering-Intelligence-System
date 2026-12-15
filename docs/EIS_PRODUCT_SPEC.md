@@ -188,7 +188,7 @@ Each requirement is testable and mapped to a milestone (M). "MUST" is normative.
 
 | ID | Category | Requirement | Verification |
 |---|---|---|---|
-| NFR-01 | Performance | Cold project scan of a 50k-file repository ≤ 60 s on a 4-core laptop, excluding dependency downloads | Benchmark fixture |
+| NFR-01 | Performance | Cold project scan of a 50k-file repository ≤ 60 s on a 4-core laptop, excluding dependency downloads | Benchmark fixture (`scripts/benchmark_nfr01.py`); hosted nightly workflow `.github/workflows/nfr01.yml` |
 | NFR-02 | Performance | API p95 latency ≤ 200 ms for read endpoints at 1k projects, excluding agent/model time | Load test |
 | NFR-03 | Reliability | No completed side effect may be re-executed after a crash; resumption is idempotent | Fault-injection test |
 | NFR-04 | Reliability | SQLite backup and restore verified by an automated restore test | Integration test |
