@@ -35,6 +35,13 @@ from eis.core.incidents import (
     compute_signature,
     validate_evidence_hash,
 )
+from eis.core.reuse import (
+    DimensionOutcome,
+    ReuseAssessmentDraft,
+    ReuseAssessmentRecord,
+    Verdict,
+    validate_assessment_draft,
+)
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
 
@@ -450,6 +457,128 @@ class IncidentStore:
             ).fetchall()
         return tuple(_score_from_row(row) for row in rows)
 
+    def record_assessment(
+        self, draft: ReuseAssessmentDraft, *, actor: str = "user"
+    ) -> ReuseAssessmentRecord:
+        """Append one immutable reuse assessment idempotently; audit atomic."""
+        _validate_actor(actor)
+        validate_assessment_draft(draft)
+        dimensions_json = canonical_facts_json(
+            {
+                "dimensions": [
+                    {
+                        "dimension": item.dimension,
+                        "outcome": item.outcome,
+                        "source_value": item.source_value,
+                        "target_value": item.target_value,
+                    }
+                    for item in draft.dimensions
+                ]
+            }
+        )
+        differences_json = canonical_facts_json({"differences": list(draft.differences)})
+        if len(dimensions_json) > 16384 or len(differences_json) > 16384:
+            raise IncidentError("invalid_assessment")
+        assessment_id = f"rea_{uuid.uuid4().hex}"
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                incident = connection.execute(
+                    "SELECT 1 FROM incidents WHERE id = ?", (draft.incident_id,)
+                ).fetchone()
+                if incident is None:
+                    raise IncidentError("incident_not_found")
+                existing = connection.execute(
+                    """
+                    SELECT * FROM reuse_assessments
+                    WHERE incident_id = ? AND facts_hash = ?
+                    """,
+                    (draft.incident_id, draft.facts_hash),
+                ).fetchone()
+                if existing is not None:
+                    return _assessment_from_row(existing)
+                connection.execute(
+                    """
+                    INSERT INTO reuse_assessments
+                        (id, incident_id, source_project_id, target_project_id,
+                         source_profile_id, target_profile_id, source_context_hash,
+                         target_context_hash, verdict, comparable_count, difference_count,
+                         dimensions_json, differences_json, solution_hash,
+                         source_incident_state, assessment_version, facts_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        assessment_id,
+                        draft.incident_id,
+                        draft.source_project_id,
+                        draft.target_project_id,
+                        draft.source_profile_id,
+                        draft.target_profile_id,
+                        draft.source_context_hash,
+                        draft.target_context_hash,
+                        draft.verdict,
+                        draft.comparable_count,
+                        draft.difference_count,
+                        dimensions_json,
+                        differences_json,
+                        draft.solution_hash,
+                        draft.source_incident_state,
+                        draft.assessment_version,
+                        draft.facts_hash,
+                        now,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="knowledge_reuse_assessed",
+                    actor=actor,
+                    subject_type="incident",
+                    subject_id=draft.incident_id,
+                    decision=draft.verdict,
+                    occurred_at_ms=now,
+                    payload={
+                        "assessment_id": assessment_id,
+                        "assessment_version": draft.assessment_version,
+                        "comparable_count": draft.comparable_count,
+                        "difference_count": draft.difference_count,
+                        "incident_id": draft.incident_id,
+                        "source_profile_id": draft.source_profile_id,
+                        "target_profile_id": draft.target_profile_id,
+                        "verdict": draft.verdict,
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM reuse_assessments WHERE id = ?", (assessment_id,)
+                ).fetchone()
+                assert row is not None
+                return _assessment_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("assessment_write_failed") from None
+
+    def list_assessments(
+        self, incident_id: str, *, limit: int = 20
+    ) -> tuple[ReuseAssessmentRecord, ...]:
+        if not isinstance(incident_id, str) or not _INCIDENT_ID_RE.fullmatch(incident_id):
+            raise IncidentError("incident_not_found")
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM incidents WHERE id = ?", (incident_id,)
+            ).fetchone()
+            if exists is None:
+                raise IncidentError("incident_not_found")
+            rows = connection.execute(
+                """
+                SELECT * FROM reuse_assessments WHERE incident_id = ?
+                ORDER BY created_at DESC, rowid DESC LIMIT ?
+                """,
+                (incident_id, limit),
+            ).fetchall()
+        return tuple(_assessment_from_row(row) for row in rows)
+
 
 def _validate_actor(actor: str) -> None:
     if (
@@ -531,6 +660,75 @@ def _score_from_row(row: sqlite3.Row) -> IncidentScoreRecord:
         facts_hash=str(row["facts_hash"]),
         source_facts={str(k): v for k, v in source_facts.items()},
         calculated_at_ms=int(row["calculated_at"]),
+        created_at_ms=int(row["created_at"]),
+    )
+
+
+def _assessment_from_row(row: sqlite3.Row) -> ReuseAssessmentRecord:
+    from eis.core.reuse import DimensionResult
+
+    try:
+        dimensions_raw = json.loads(str(row["dimensions_json"]))
+        differences_raw = json.loads(str(row["differences_json"]))
+    except (TypeError, json.JSONDecodeError):
+        raise IncidentError("assessment_invalid") from None
+    dimension_entries = (
+        dimensions_raw.get("dimensions") if isinstance(dimensions_raw, dict) else None
+    )
+    difference_entries = (
+        differences_raw.get("differences") if isinstance(differences_raw, dict) else None
+    )
+    if not isinstance(dimension_entries, list) or not isinstance(difference_entries, list):
+        raise IncidentError("assessment_invalid")
+    dimensions = []
+    for entry in dimension_entries:
+        if not isinstance(entry, dict):
+            raise IncidentError("assessment_invalid")
+        dimensions.append(
+            DimensionResult(
+                dimension=str(entry["dimension"]),
+                outcome=cast(DimensionOutcome, str(entry["outcome"])),
+                source_value=entry["source_value"]
+                if isinstance(entry["source_value"], str) or entry["source_value"] is None
+                else None,
+                target_value=entry["target_value"]
+                if isinstance(entry["target_value"], str) or entry["target_value"] is None
+                else None,
+            )
+        )
+    differences = tuple(
+        {str(k): v for k, v in entry.items()}
+        for entry in difference_entries
+        if isinstance(entry, dict)
+    )
+    if len(differences) != len(difference_entries):
+        raise IncidentError("assessment_invalid")
+    return ReuseAssessmentRecord(
+        assessment_id=str(row["id"]),
+        incident_id=str(row["incident_id"]),
+        source_project_id=(
+            str(row["source_project_id"]) if row["source_project_id"] is not None else None
+        ),
+        target_project_id=(
+            str(row["target_project_id"]) if row["target_project_id"] is not None else None
+        ),
+        source_profile_id=(
+            str(row["source_profile_id"]) if row["source_profile_id"] is not None else None
+        ),
+        target_profile_id=(
+            str(row["target_profile_id"]) if row["target_profile_id"] is not None else None
+        ),
+        source_context_hash=str(row["source_context_hash"]),
+        target_context_hash=str(row["target_context_hash"]),
+        verdict=cast(Verdict, str(row["verdict"])),
+        comparable_count=int(row["comparable_count"]),
+        difference_count=int(row["difference_count"]),
+        dimensions=tuple(dimensions),
+        differences=differences,
+        solution_hash=str(row["solution_hash"]) if row["solution_hash"] is not None else None,
+        source_incident_state=str(row["source_incident_state"]),
+        assessment_version=str(row["assessment_version"]),
+        facts_hash=str(row["facts_hash"]),
         created_at_ms=int(row["created_at"]),
     )
 

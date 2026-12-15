@@ -174,6 +174,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M3 incident FTS5 index | Migration 0015: external-content `incidents_fts` (unicode61, diacritic-insensitive) + rebuild backfill + sync triggers; shadow tables carry private-text sensitivity; search is parameterized, project-filtered, deadline-bounded and never audits queries |
 | M3 ECS scores | Migration 0016: append-only `incident_scores` (components, formula/facts/context hashes, basis enums, safe source-facts JSON; unique incident+facts hash for idempotency); deterministic `ecs-v1` mapped only from recorded verifications + explicit applicability; no incident text stored |
 | M3 retrieval (RRF) | No schema change: read-only fusion of FTS + signature/error-code + structured candidates (k=60), ECS rerank (matched persisted or ephemeral compute, labelled), counted applicability exclusions; retrieval writes no scores or audit events |
+| M3 reuse assessments | Migration 0017: append-only `reuse_assessments` (verdict, dimension outcomes/differences JSON, context/facts hashes, solution hash only); five profile-evidenced dimensions, <3 comparable → insufficient_evidence, missing/stale/partial profiles fail closed |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |
