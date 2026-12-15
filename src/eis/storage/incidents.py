@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
@@ -11,6 +12,14 @@ import time
 import uuid
 from typing import cast
 
+from eis.core.ecs import (
+    ApplicabilityLevel,
+    EvidenceKind,
+    IncidentScoreDraft,
+    IncidentScoreRecord,
+    VerificationBasis,
+    validate_score_draft,
+)
 from eis.core.incidents import (
     INCIDENT_NORM_VERSION,
     INCIDENT_SIGNATURE_VERSION,
@@ -301,6 +310,116 @@ class IncidentStore:
             return False
         return True
 
+    def record_score(
+        self, draft: IncidentScoreDraft, *, actor: str = "user"
+    ) -> IncidentScoreRecord:
+        """Append one ECS score row idempotently; audit event is atomic."""
+        _validate_actor(actor)
+        validate_score_draft(draft)
+        source_facts = {
+            "has_manual_review": draft.has_manual_review,
+            "has_run_evidence": draft.has_run_evidence,
+            "observed_error": draft.observed_error,
+            "state_at_scoring": draft.state_at_scoring,
+            "verification_count": draft.verification_count,
+        }
+        facts_json = canonical_facts_json(source_facts)
+        score_id = f"ecs_{uuid.uuid4().hex}"
+        try:
+            with self._database.session(immediate=True) as connection:
+                incident = connection.execute(
+                    "SELECT 1 FROM incidents WHERE id = ?", (draft.incident_id,)
+                ).fetchone()
+                if incident is None:
+                    raise IncidentError("incident_not_found")
+                existing = connection.execute(
+                    """
+                    SELECT * FROM incident_scores
+                    WHERE incident_id = ? AND facts_hash = ?
+                    """,
+                    (draft.incident_id, draft.facts_hash),
+                ).fetchone()
+                if existing is not None:
+                    return _score_from_row(existing)
+                connection.execute(
+                    """
+                    INSERT INTO incident_scores
+                        (id, incident_id, ecs, v, e, a, r, formula_version, applicability,
+                         evidence_kind, verification_basis, state_at_scoring, age_days,
+                         target_context_hash, facts_hash, source_facts_json,
+                         calculated_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        score_id,
+                        draft.incident_id,
+                        draft.ecs,
+                        draft.v,
+                        draft.e,
+                        draft.a,
+                        draft.r,
+                        draft.formula_version,
+                        draft.applicability,
+                        draft.evidence_kind,
+                        draft.verification_basis,
+                        draft.state_at_scoring,
+                        draft.age_days,
+                        draft.target_context_hash,
+                        draft.facts_hash,
+                        facts_json,
+                        draft.calculated_at_ms,
+                        draft.calculated_at_ms,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="knowledge_incident_scored",
+                    actor=actor,
+                    subject_type="incident",
+                    subject_id=draft.incident_id,
+                    decision="scored",
+                    occurred_at_ms=draft.calculated_at_ms,
+                    payload={
+                        "applicability": draft.applicability,
+                        "ecs": draft.ecs,
+                        "evidence_kind": draft.evidence_kind,
+                        "formula_version": draft.formula_version,
+                        "incident_id": draft.incident_id,
+                        "score_id": score_id,
+                        "target_context_hash": draft.target_context_hash,
+                        "verification_basis": draft.verification_basis,
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM incident_scores WHERE id = ?", (score_id,)
+                ).fetchone()
+                assert row is not None
+                return _score_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("score_write_failed") from None
+
+    def list_scores(self, incident_id: str, *, limit: int = 20) -> tuple[IncidentScoreRecord, ...]:
+        if not isinstance(incident_id, str) or not _INCIDENT_ID_RE.fullmatch(incident_id):
+            raise IncidentError("incident_not_found")
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM incidents WHERE id = ?", (incident_id,)
+            ).fetchone()
+            if exists is None:
+                raise IncidentError("incident_not_found")
+            rows = connection.execute(
+                """
+                SELECT * FROM incident_scores WHERE incident_id = ?
+                ORDER BY calculated_at DESC, rowid DESC LIMIT ?
+                """,
+                (incident_id, limit),
+            ).fetchall()
+        return tuple(_score_from_row(row) for row in rows)
+
 
 def _validate_actor(actor: str) -> None:
     if (
@@ -350,6 +469,39 @@ def _incident_from_row(row: sqlite3.Row) -> IncidentRecord:
         creator=str(row["creator"]),
         created_at_ms=int(row["created_at"]),
         updated_at_ms=int(row["updated_at"]),
+    )
+
+
+def canonical_facts_json(source_facts: dict[str, object]) -> str:
+    return json.dumps(source_facts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _score_from_row(row: sqlite3.Row) -> IncidentScoreRecord:
+    try:
+        source_facts = json.loads(str(row["source_facts_json"]))
+    except (TypeError, json.JSONDecodeError):
+        raise IncidentError("score_invalid") from None
+    if not isinstance(source_facts, dict):
+        raise IncidentError("score_invalid")
+    return IncidentScoreRecord(
+        score_id=str(row["id"]),
+        incident_id=str(row["incident_id"]),
+        ecs=float(row["ecs"]),
+        v=float(row["v"]),
+        e=float(row["e"]),
+        a=float(row["a"]),
+        r=float(row["r"]),
+        formula_version=str(row["formula_version"]),
+        applicability=cast(ApplicabilityLevel, str(row["applicability"])),
+        evidence_kind=cast(EvidenceKind, str(row["evidence_kind"])),
+        verification_basis=cast(VerificationBasis, str(row["verification_basis"])),
+        state_at_scoring=str(row["state_at_scoring"]),
+        age_days=float(row["age_days"]),
+        target_context_hash=str(row["target_context_hash"]),
+        facts_hash=str(row["facts_hash"]),
+        source_facts={str(k): v for k, v in source_facts.items()},
+        calculated_at_ms=int(row["calculated_at"]),
+        created_at_ms=int(row["created_at"]),
     )
 
 
