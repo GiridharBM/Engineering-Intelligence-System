@@ -56,6 +56,13 @@ from eis.core.incidents import (
     record_incident_verification,
     search_incident_knowledge,
 )
+from eis.core.obsidian import (
+    ExportResult,
+    ObsidianError,
+    archive_projection,
+    export_projections,
+    vault_fingerprint,
+)
 from eis.core.pam import HttpPAMAdapter, PamAdapter, PamConfig, PamConfigError, pam_status
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
@@ -101,6 +108,7 @@ from eis.storage.consents import ConsentStore
 from eis.storage.db import default_database
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.incidents import IncidentStore
+from eis.storage.obsidian import ObsidianProjectionStore
 from eis.storage.plans import PlanStore
 from eis.storage.policy_decision_store import PolicyDecisionStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
@@ -137,6 +145,10 @@ knowledge_app.add_typer(incident_app, name="incident")
 pam_app = typer.Typer(no_args_is_help=True, help="Inspect optional PAM adapter status.")
 knowledge_app.add_typer(pam_app, name="pam")
 app.add_typer(knowledge_app, name="knowledge")
+obsidian_app = typer.Typer(
+    no_args_is_help=True, help="One-way local Obsidian projection (SQLite authoritative)."
+)
+app.add_typer(obsidian_app, name="obsidian")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
 app.add_typer(audit_app, name="audit")
@@ -1583,6 +1595,143 @@ def knowledge_incident_assessments(
         raise typer.Exit(1) from None
     for assessment in assessments:
         _echo_assessment(assessment)
+
+
+def _vault_path(vault: Path | None) -> Path:
+    if vault is not None:
+        return vault
+    import os as _os
+
+    configured = _os.environ.get("EIS_OBSIDIAN_VAULT", "").strip()
+    if not configured:
+        typer.echo("obsidian_error: vault_not_configured", err=True)
+        raise typer.Exit(1)
+    return Path(configured)
+
+
+def _obsidian_stores() -> tuple[IncidentStore, ObsidianProjectionStore]:
+    database = default_database(load_settings(require_provider=False))
+    return IncidentStore(database), ObsidianProjectionStore(database)
+
+
+def _echo_export_result(result: ExportResult, *, dry_run: bool) -> None:
+    counts: dict[str, int] = {}
+    for item in result.files:
+        counts[item.outcome] = counts.get(item.outcome, 0) + 1
+        typer.echo(
+            f"file={item.filename} entity_kind={item.entity_kind} "
+            f"entity_id={item.entity_id} outcome={item.outcome} "
+            f"code={item.code or 'none'}"
+        )
+    typer.echo(
+        f"dry_run={str(dry_run).lower()} "
+        + " ".join(f"{name}={counts[name]}" for name in sorted(counts))
+    )
+
+
+@obsidian_app.command("preview")
+def obsidian_preview(
+    vault: Path | None = typer.Option(None, "--vault"),  # noqa: B008
+    incident: list[str] = typer.Option([], "--incident"),  # noqa: B008
+    assessment: list[str] = typer.Option([], "--assessment"),  # noqa: B008
+) -> None:
+    """Preview projection outcomes without writing files or state."""
+    try:
+        incidents, projections = _obsidian_stores()
+        result = export_projections(
+            incidents,
+            projections,
+            _vault_path(vault),
+            incident_ids=tuple(incident),
+            assessment_ids=tuple(assessment),
+            dry_run=True,
+        )
+    except (IncidentError, ObsidianError) as exc:
+        typer.echo(f"obsidian_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    _echo_export_result(result, dry_run=True)
+
+
+@obsidian_app.command("export")
+def obsidian_export(
+    vault: Path | None = typer.Option(None, "--vault"),  # noqa: B008
+    incident: list[str] = typer.Option([], "--incident"),  # noqa: B008
+    assessment: list[str] = typer.Option([], "--assessment"),  # noqa: B008
+    confirm: list[str] = typer.Option([], "--confirm"),  # noqa: B008
+) -> None:
+    """Export selected summaries into <vault>/EIS (one-way, atomic)."""
+    try:
+        incidents, projections = _obsidian_stores()
+        result = export_projections(
+            incidents,
+            projections,
+            _vault_path(vault),
+            incident_ids=tuple(incident),
+            assessment_ids=tuple(assessment),
+            confirm_filenames=frozenset(confirm),
+            actor="user",
+        )
+    except (IncidentError, ObsidianError) as exc:
+        typer.echo(f"obsidian_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("obsidian_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_export_result(result, dry_run=False)
+
+
+@obsidian_app.command("archive")
+def obsidian_archive(
+    vault: Path | None = typer.Option(None, "--vault"),  # noqa: B008
+    incident: str | None = typer.Option(None, "--incident"),
+    assessment: str | None = typer.Option(None, "--assessment"),
+) -> None:
+    """Archive one generated note into EIS/archive (never deletes it)."""
+    if bool(incident) == bool(assessment):
+        typer.echo("obsidian_error: invalid_selection", err=True)
+        raise typer.Exit(1)
+    try:
+        _incidents, projections = _obsidian_stores()
+        archived = archive_projection(
+            projections,
+            _vault_path(vault),
+            entity_kind="incident" if incident else "reuse_assessment",
+            entity_id=incident or assessment or "",
+            actor="user",
+        )
+    except (IncidentError, ObsidianError) as exc:
+        typer.echo(f"obsidian_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("obsidian_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"file={archived.filename} entity_kind={archived.entity_kind} "
+        f"entity_id={archived.entity_id} outcome=archived"
+    )
+
+
+@obsidian_app.command("list")
+def obsidian_list(
+    vault: Path | None = typer.Option(None, "--vault"),  # noqa: B008
+    limit: int = typer.Option(100, min=1, max=100),
+) -> None:
+    """List recorded projections for a vault fingerprint (no paths printed)."""
+    try:
+        _incidents, projections = _obsidian_stores()
+        fingerprint = vault_fingerprint(_vault_path(vault).resolve())
+        rows = projections.list_projections(vault_fingerprint=fingerprint, limit=limit)
+    except (IncidentError, ObsidianError) as exc:
+        typer.echo(f"obsidian_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for row in rows:
+        typer.echo(
+            f"projection_id={row.projection_id} entity_kind={row.entity_kind} "
+            f"entity_id={row.entity_id} file={row.filename} status={row.status} "
+            f"content_hash={row.content_hash}"
+        )
+    if not rows:
+        typer.echo("results=0")
 
 
 @task_app.command("submit")

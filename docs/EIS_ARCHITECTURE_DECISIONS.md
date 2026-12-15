@@ -77,6 +77,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-064 | Local lexical/structured retrieval: RRF fusion, ECS rerank, counted applicability exclusions | Accepted |
 | ADR-065 | Evidence-backed reuse assessment: persisted, hypothesis-only, fail-closed on unusable profiles | Accepted |
 | ADR-066 | Optional PAM adapter: EIS-defined contract, null default, consent-gated HTTP | Accepted |
+| ADR-067 | One-way Obsidian projection: vault-confined, drift-guarded, archive-not-delete | Accepted |
 
 ---
 
@@ -951,6 +952,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - No migration, no API routes, no Obsidian, no provider/model calls in this slice. The `pam_document_id <-> eis_entity_id` store suggested in §7 is not built (mapping convention `pam:<incident_id>` only); unmapped documents stays remote-only.
 
 **Consequences.** Semantic candidates can augment local retrieval when a conforming PAM service and explicit consent exist, while the default and failure paths are provably identical to lexical-only retrieval. The consent scope label in the durable store remains `model_provider` (rows keyed by provider `pam`); a dedicated PAM consent scope is future cleanup if needed. M3 is not complete: Obsidian remains.
+
+---
+
+## ADR-067 — One-way Obsidian projection: vault-confined, drift-guarded, archive-not-delete
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Memory §8 defines an Obsidian projection: write scope only `EIS/` inside a configured vault, generated frontmatter (`eis_generated`, `eis_id`, `eis_content_hash`, `eis_version`), one-way SQLite→Markdown, drift refusal without confirmation, archive instead of delete for removed entities, deterministic filenames, and no authority for vault edits. Incident notes are specified as `incident-<ulid>.md`; EIS incident IDs are `inc_<32hex>`, so the deterministic filename uses that hex suffix.
+
+**Decision.**
+- Persist projection metadata (migration `0018_obsidian_projections`): append-only identity with lifecycle-only `content_hash`/`status` updates (`active|archived`), keyed uniquely by `(entity_kind, entity_id, vault_fingerprint)` where the fingerprint is SHA-256 of the resolved vault path (the path itself is never stored or printed). Writes are atomic with content-free `knowledge_obsidian_projected` audit events; broken chains roll back the metadata (and best-effort remove a just-written file whose hash matches).
+- Export is explicit and selective only (`eis obsidian export|preview --vault … --incident/--assessment …`, inferred vault from `EIS_OBSIDIAN_VAULT` when `--vault` is omitted; no `--all`). Notes are metadata-only summaries (state, project ID, signature/versions, error code, creator, timestamps, verification counts, latest ECS, assessment verdict/dimensions) — private incident text, raw errors, solutions, queries, credentials, provider responses and absolute roots are omitted by construction. Frontmatter carries `eis_generated: true`, `eis_id`, `eis_entity_kind`, `eis_content_hash` (SHA-256 of the body), and `eis_version: obsidian-projection-v1`; filenames are `incident-<32hex>.md` / `assessment-<32hex>.md`.
+- Vault boundary enforcement on Windows and POSIX: the vault and its `EIS/` directory must exist (or be created) as real directories — symlinks/junctions at the vault, `EIS/`, archive or target-file level are rejected; targets must be regular files whose resolved parent is exactly the `EIS/` (archive) directory; writes are atomic same-directory replace with temp cleanup. Counts/sizes are bounded (≤100 selections, ≤16 KiB/note, ≤1 MiB total).
+- Drift rules: a file whose hash differs from the recorded hash, or any pre-existing unrecorded file at the target name, blocks export (`content_drift`/`unrecorded_file`) unless that exact filename is passed via `--confirm` (drifted recorded files only; unrecorded files are never overwritten). User-authored notes are never overwritten or deleted. Archiving moves the generated note to `EIS/archive/` (conflicts refuse) and marks the row archived; re-export reactivates. Obsidian edits never mutate EIS records.
+- `preview` computes outcomes (created/updated/unchanged/drift/blocked) writing neither files nor state; default output shows basenames, entity IDs, outcomes and safe codes only. No watcher, scheduler, network/PAM/API paths.
+
+**Consequences.** The vault is a safe, reproducible view of selected knowledge with tamper-evident drift detection, while SQLite remains the sole authority. Project-map/ADR-summary/readiness note kinds in §8 remain future work; this slice exports incident and reuse-assessment summaries only. M3 deliverables are now all implemented as slices; milestone completion/retrospective remains an owner decision.
 
 ---
 

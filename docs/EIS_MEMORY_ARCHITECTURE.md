@@ -209,6 +209,8 @@ The EIS vault is separate from any other vault.
 
 File naming is deterministic (`incident-<ulid>.md`) to avoid collisions and duplicate notes.
 
+**Implemented subset (ADR-067).** `eis obsidian preview|export|archive|list` writes only beneath `<vault>/EIS/` after link/escape validation, with deterministic metadata-only incident/assessment notes (`incident-<32hex>.md`), `eis_generated`/`eis_id`/`eis_content_hash`/`eis_version` frontmatter, recorded-hash drift refusal (per-file `--confirm` only for recorded drift; unrecorded files never overwritten), archive-instead-of-delete under `EIS/archive/`, bounded counts/sizes, atomic replaces, and append-only projection metadata (migration 0018) with content-free audit events. Project-map/ADR/readiness note kinds remain future work.
+
 ## 9. Deduplication and Supersession
 
 - Incident duplicate candidates: same `signature_hash` plus same project and overlapping component set.
