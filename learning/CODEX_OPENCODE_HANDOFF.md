@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M4 second slice: declarative activation pointers)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-068, migration 0019, and the skill registry/audit patterns. Added migration `0020_skill_activation` only: `skill_active_versions` holds one pointer row per skill name (package ID/hash, version, status `active|deactivated|revoked`), identity-immutable with lifecycle-only pointer/status updates and no deletes; package rows stay untouched and queryable. Activation (`activate_skill`) resolves packages only by registry package ID or 64-hex hash (path-like identifiers rejected as `invalid_identifier`) and only for `quarantined-declarative` packages still in `quarantined` status with parsed name/version: executable → `activation_denied_executable`, invalid/other → `activation_denied_invalid`, unknown → `package_not_found`. Transitions run in one immediate transaction with content-free chained audit events (`skill_version_activated`/`_switched`/`_deactivated`/`_revoked`): re-activating the current package is an idempotent no-op with no duplicate event, switching versions updates the single pointer atomically, and deactivate/revoke flip status so the next `get_active_pointer` lookup returns nothing while history (packages, pointer row, audit chain) is preserved. Broken chains/failing sinks roll back leaving the prior pointer unchanged. CLI adds `eis skill activate|deactivate|revoke|pointers` (IDs/hashes/versions/statuses only). Activation grants no capabilities, runs no code, installs nothing and exposes no files outside quarantine; no grants/T2/execution/built-ins/API work in this slice.
+
+**Tests:** `tests/test_skill_activation.py` (7 tests) covers declarative activation + idempotent re-activation by hash + atomic v1→v2 switch with event counts and prior-version queryability, executable/invalid/unknown/path-identifier denial with no pointer written, deactivate→reactivate→revoke lifecycle with next-lookup effect and package preservation, append-only/identity triggers with quarantine file bytes unchanged across activation, failing-sink and broken-chain rollback leaving the prior pointer intact, 0019→head migration, and CLI lifecycle privacy (sentinel/tmp paths absent, audit payloads clean).
+
+**Verify (local):** focused `tests/test_skill_activation.py` → **7 passed**; full `pytest -q` → **593 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 152 files; `mypy src` → 87 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0020 asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M4:** grants with intersection/revocation semantics, T2 evaluation, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M4 first slice: non-executing skill package foundation)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

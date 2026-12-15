@@ -599,3 +599,92 @@ def quarantine_and_validate(
         if not committed:
             shutil.rmtree(dest, ignore_errors=True)
         raise
+
+
+@dataclass(frozen=True)
+class ActiveVersionRecord:
+    skill_name: str
+    package_id: str
+    package_hash: str
+    version: str
+    status: Literal["active", "deactivated", "revoked"]
+    created_at_ms: int
+    updated_at_ms: int
+
+
+_PACKAGE_ID_RE = re.compile(r"^pkg_[0-9a-f]{32}$")
+_PACKAGE_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class SkillActivationStore(Protocol):
+    def get_package(self, package_id: str) -> SkillPackageRecord: ...
+
+    def get_package_by_hash(self, package_hash: str) -> SkillPackageRecord: ...
+
+    def set_active_pointer(
+        self,
+        *,
+        skill_name: str,
+        package_id: str,
+        package_hash: str,
+        version: str,
+        actor: str = "user",
+    ) -> ActiveVersionRecord: ...
+
+    def clear_pointer(
+        self, skill_name: str, *, status: Literal["deactivated", "revoked"], actor: str = "user"
+    ) -> ActiveVersionRecord: ...
+
+    def get_active_pointer(self, skill_name: str) -> ActiveVersionRecord | None: ...
+
+    def list_pointers(self, *, limit: int = 100) -> tuple[ActiveVersionRecord, ...]: ...
+
+
+def resolve_package_record(store: SkillActivationStore, identifier: str) -> SkillPackageRecord:
+    """Resolve a package by registry ID or hash only; never by path."""
+    if _PACKAGE_ID_RE.fullmatch(identifier):
+        return store.get_package(identifier)
+    if _PACKAGE_HASH_RE.fullmatch(identifier):
+        return store.get_package_by_hash(identifier)
+    raise SkillPackageError("invalid_identifier")
+
+
+def activate_skill(
+    store: SkillActivationStore,
+    identifier: str,
+    *,
+    actor: str = "user",
+) -> ActiveVersionRecord:
+    """Point a skill name at one validated declarative package version."""
+    package = resolve_package_record(store, identifier)
+    if package.trust_class == "quarantined-executable":
+        raise SkillPackageError("activation_denied_executable")
+    if package.trust_class != "quarantined-declarative" or package.status != "quarantined":
+        raise SkillPackageError("activation_denied_invalid")
+    if not package.name or not package.version:
+        raise SkillPackageError("activation_denied_invalid")
+    return store.set_active_pointer(
+        skill_name=package.name,
+        package_id=package.package_id,
+        package_hash=package.package_hash,
+        version=package.version,
+        actor=actor,
+    )
+
+
+def deactivate_skill(
+    store: SkillActivationStore, skill_name: str, *, actor: str = "user"
+) -> ActiveVersionRecord:
+    """Remove the active pointer by deactivation (effective next lookup)."""
+    if not _NAME_RE.fullmatch(skill_name):
+        raise SkillPackageError("invalid_identifier")
+    return store.clear_pointer(skill_name, status="deactivated", actor=actor)
+
+
+def revoke_skill(
+    store: SkillActivationStore, skill_name: str, *, actor: str = "user"
+) -> ActiveVersionRecord:
+    """Remove the active pointer by revocation (effective next lookup)."""
+    if not _NAME_RE.fullmatch(skill_name):
+        raise SkillPackageError("invalid_identifier")
+    return store.clear_pointer(skill_name, status="revoked", actor=actor)

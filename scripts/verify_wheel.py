@@ -32,6 +32,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0017_reuse_assessments.py",
     "eis/storage/migrations/versions/0018_obsidian_projections.py",
     "eis/storage/migrations/versions/0019_skill_packages.py",
+    "eis/storage/migrations/versions/0020_skill_activation.py",
     "eis/core/skill_packages.py",
     "eis/storage/skills.py",
     "eis/core/reuse.py",

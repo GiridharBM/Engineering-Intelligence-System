@@ -94,9 +94,13 @@ from eis.core.runtime import (
     TaskRecord,
 )
 from eis.core.skill_packages import (
+    ActiveVersionRecord,
     SkillPackageError,
     SkillPackageRecord,
+    activate_skill,
+    deactivate_skill,
     quarantine_and_validate,
+    revoke_skill,
 )
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
@@ -1813,6 +1817,78 @@ def skill_status(
         typer.echo(f"skill_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     _echo_skill_package(record)
+
+
+def _echo_pointer(pointer: ActiveVersionRecord) -> None:
+    typer.echo(
+        f"skill_name={pointer.skill_name} package_id={pointer.package_id} "
+        f"package_hash={pointer.package_hash} version={pointer.version} "
+        f"status={pointer.status} updated_at_ms={pointer.updated_at_ms}"
+    )
+
+
+@skill_app.command("activate")
+def skill_activate(
+    identifier: str = typer.Argument(..., help="Package ID or package hash."),
+) -> None:
+    """Point a skill name at one validated declarative package version."""
+    try:
+        pointer = activate_skill(_skill_package_store(), identifier, actor="user")
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_pointer(pointer)
+
+
+@skill_app.command("deactivate")
+def skill_deactivate(
+    skill_name: str = typer.Argument(...),
+) -> None:
+    """Deactivate a skill pointer (effective on next lookup)."""
+    try:
+        pointer = deactivate_skill(_skill_package_store(), skill_name, actor="user")
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_pointer(pointer)
+
+
+@skill_app.command("revoke")
+def skill_revoke(
+    skill_name: str = typer.Argument(...),
+) -> None:
+    """Revoke a skill pointer (effective on next lookup)."""
+    try:
+        pointer = revoke_skill(_skill_package_store(), skill_name, actor="user")
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_pointer(pointer)
+
+
+@skill_app.command("pointers")
+def skill_pointers(
+    limit: int = typer.Option(100, min=1, max=100),
+) -> None:
+    """List skill version pointers (safe metadata only)."""
+    try:
+        pointers = _skill_package_store().list_pointers(limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for pointer in pointers:
+        _echo_pointer(pointer)
+    if not pointers:
+        typer.echo("results=0")
 
 
 @task_app.command("submit")
