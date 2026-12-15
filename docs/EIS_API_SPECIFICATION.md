@@ -235,6 +235,19 @@ Artifact responses set `Content-Disposition: attachment`, `X-Content-Type-Option
 
 Audit payloads are redacted; the chain fields are always present. `GET /api/v1/audit/events` accepts only `limit` (1–100, default 50) and an opaque `cursor`; duplicate or unknown query fields are rejected with 422. Each item contains only `seq`, `occurred_at_ms`, `event_type`, `actor`, `subject_type`, `subject_id`, `decision`, `prev_hash` and `event_hash`. Payloads, diffs, prompts, file contents, project paths and credentials are never returned. The cursor is HMAC-signed with the local token and binds `after_seq`, `head_seq` and `head_hash`; malformed/tampered cursors are 422, cursors past the current chain are 409. Paging is stable while new events are appended because pages verify the bound prefix. Every response includes integrity status; a corrupted full chain or requested prefix returns 503 and no page.
 
+### 2.12 Projects (implemented — M2 slice 9, ADR-059)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/projects/{project_id}` | Project summary: root status (`available`/`unavailable`/`replaced`/`removed`), root SHA-256/identity, settings version + label/exclusion counts, current scan/profile IDs |
+| GET | `/api/v1/projects/{project_id}/scans` | Snapshot page (newest first): versions, config/summary hashes, timestamps, status/stale/limit codes, scan/detection/manifest counts, optional incremental block |
+| GET | `/api/v1/projects/{project_id}/scans/current` | Current snapshot summary or 404 |
+| GET | `/api/v1/projects/{project_id}/profiles` | Profile page (newest first): completeness/confidence, hashes, versions, per-kind/detection and dependency counts |
+| GET | `/api/v1/projects/{project_id}/profiles/current` | Current profile summary or 404 |
+| POST | `/api/v1/projects/{project_id}/scans` | Explicit scan only (`{}`, or bounded `incremental`/`baseline_scan_id`/`max_files`/`max_depth`/`max_bytes`/`exclude`); reuses persisted exclusions and audit transactions; no background jobs |
+
+All routes require the local bearer token. Projects resolve only by registered ID; no root path is accepted or returned (only its SHA-256/identity hashes). List endpoints accept only `limit` (1–100, default 20), an opaque HMAC-signed `cursor` bound to project/kind/head item (malformed/wrong-scope 422, stale/out-of-window 409), and `include_evidence` (default false; evidence paths are relative and capped at 100). Default responses contain no evidence paths, dependency values, settings values, source/manifest contents, remotes, credentials or audit payloads. Reads never trigger implicit scans; store reconciliation applies (removed roots report `removed` with history, replaced roots `replaced`). Scan POST maps missing projects to 404, root replacement to 409, invalid input to 422 and broken audit chains to 503 with no partial state. The OpenAPI document is generated from the application and served at `/api/v1/openapi.json` (no committed static file); the CLI remains the complete local interface for register/remove/labels/exclusions/git/detect/manifests/retention.
+
 ## 3. Cross-Cutting Behaviour
 
 | Concern | Rule |
@@ -255,13 +268,13 @@ Audit payloads are redacted; the chain fields are always present. `GET /api/v1/a
 |---|---|
 | `eis project add <path>` | `POST /project-roots` |
 | `eis project list` | `GET /projects` |
-| `eis project scan <id> [--incremental] [--baseline-scan-id ID]` | `POST /projects/{id}/scan` (incremental reuse is CLI/local only; no API route added) |
+| `eis project scan <id> [--incremental] [--baseline-scan-id ID]` | `POST /api/v1/projects/{id}/scans` (explicit; full/incremental reuse, persisted exclusions) |
 | `eis project git <id>` | No API route; local read-only Git metadata only |
 | `eis project detect <id>` | No API route; local filename-based detection summary only |
 | `eis project manifests <id>` | No API route; local allowlisted manifest summary only |
 | `eis project labels <id>` / `exclusions <id>` | No API route; local settings counts only |
-| `eis project scans <id>` | No API route; local snapshot-history summaries only |
-| `eis project profile derive|show|list <id>` | No API route; local durable-profile summaries only (evidence paths only with `--evidence`) |
+| `eis project scans <id>` | `GET /api/v1/projects/{id}/scans` + `/scans/current` (bounded pages, signed cursors) |
+| `eis project profile derive|show|list <id>` | `GET /api/v1/projects/{id}/profiles` + `/profiles/current` (derive stays CLI-only; evidence only with `include_evidence=true`) |
 | `eis project retention preview|purge <id>` | No API route; explicit local retention preview/purge (purge requires `--confirm-purge`) |
 | `eis ask "..."` | `POST /sessions` + `POST /sessions/{id}/messages` |
 | `eis task show <id>` | `GET /tasks/{id}` |

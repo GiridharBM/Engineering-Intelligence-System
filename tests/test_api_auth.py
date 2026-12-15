@@ -50,6 +50,11 @@ def test_runtime_api_routes_are_authenticated_and_strict() -> None:
         "/api/v1/approvals/{approval_id}/decision",
         "/api/v1/approvals/{approval_id}/execute",
         "/api/v1/audit/verify",
+        "/api/v1/projects/{project_id}",
+        "/api/v1/projects/{project_id}/scans",
+        "/api/v1/projects/{project_id}/scans/current",
+        "/api/v1/projects/{project_id}/profiles",
+        "/api/v1/projects/{project_id}/profiles/current",
     }
     for route in app.routes:
         if getattr(route, "path", None) not in secured_paths:

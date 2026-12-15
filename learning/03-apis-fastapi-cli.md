@@ -223,6 +223,7 @@ Secrets do not belong in configuration files. Provider keys come from environmen
 | M2 settings/snapshot persistence | Implemented (migration 0011): validated labels/exclusions, append-only snapshots with provenance/hashes, one current per project, stale without deletion on config/root changes, transactional audit events; CLI counts/hashes only |
 | M2 durable profiles | Implemented (migration 0012): deterministic profiles derived solely from stored snapshots, immutable content, one current per project, partial/low-confidence for truncated sources, stale propagation without deletion; CLI summary-first, `--evidence` opt-in |
 | M2 retention | Implemented (migration 0013): explicit preview/purge with tombstones, current/reference protection, one atomic audit event, settings/roots/audit untouched; purged bodies unrecoverable without backup |
+| M2 project API | Implemented: bearer-authenticated project summary + scan/profile pages/current + explicit scan POST; strict schemas, signed cursors, counts/hashes only by default, evidence only with `include_evidence=true`; CLI remains complete local interface |
 | Authenticated project APIs, bootstrap and SSE | Planned (M1+/M10) |
 | Dashboard and IDE integration | Planned (M10) |
 

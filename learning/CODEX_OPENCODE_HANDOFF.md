@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M2 ninth slice: bounded project API)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the API specification, M2 roadmap, scan/profile/retention stores, API auth/schema/privacy conventions, existing bearer routes (sessions/tasks/approvals/audit) and the generated OpenAPI contract (served at `/api/v1/openapi.json`; no committed static file exists). No migration was added. Added five bearer-authenticated read routes plus one explicit scan POST under `/api/v1/projects/{project_id}` in `src/eis/api.py` (ADR-059): project summary (root status available/unavailable/replaced/removed, root SHA-256/identity hashes only, settings version + label/exclusion counts, current IDs), scan page + current snapshot, profile page + current profile, and `POST .../scans` reusing `create_project_scan_snapshot`/`create_project_incremental_scan_snapshot` with persisted exclusions merged and actor `api_user`. Strict schemas (`extra=forbid`) reject unknown fields including any root path; project IDs validated via `validate_project_id`; limits 1–100; unknown/duplicate query fields rejected. Responses carry only IDs, statuses, timestamps, component versions, hashes, counts, completeness/confidence and content-free limit/stale/fallback codes — never absolute roots, contents, dependency/settings values, remotes, credentials or audit payloads. Evidence paths are relative, opt-in via `include_evidence=true`, capped at 100. Pagination uses HMAC-signed cursors (local-token keyed, like audit cursors) binding project/kind/head item: malformed/wrong-scope 422, stale/out-of-window 409. Reads never scan implicitly; store reconciliation applies (removed roots keep history with `root_status=removed`; replaced roots reject scans with 409). No background jobs; CLI remains the complete local interface. Single local token means there is no per-project ACL — isolation is bearer protection + registered-ID scoping, stated honestly in tests/docs.
+
+**Tests:** `tests/test_project_api.py` (11 tests, real `create_app` + TestClient + temporary storage, no provider/cloud calls) covers 401 on every route (missing/wrong token), strict OpenAPI contract, safe summaries with sentinel/root/dependency-value absence (default and evidence modes), missing/malformed project and query validation, signed pagination with stale/cross-project/cross-kind/tampered cursor rejection, explicit full/incremental/fallback scans with persisted history, partial snapshot + stale profile reporting, root removal/replacement behavior, broken-chain 503 with zero new snapshots, and two-project ID isolation. `tests/test_api_auth.py` secured-route set extended to the new paths.
+
+**Verify (local):** focused API suites (`test_project_api.py` + `test_api_auth.py` + `test_api.py`) → **23 passed**; full `pytest -q` → **497 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 124 files; `mypy src` → 70 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (no new packaged files; no migration); Markdown links 44 files / 304 links / 0 broken.
+
+**Remaining M2:** hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M2 eighth slice: safe incremental rescan)
 
 **Status:** implementation complete and locally verified; hosted result appended after push
