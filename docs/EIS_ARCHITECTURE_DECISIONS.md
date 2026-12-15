@@ -70,6 +70,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-057 | Explicit M2 retention with tombstone-mediated purge | Accepted |
 | ADR-058 | Safe incremental M2 rescan with hash-verified manifest reuse | Accepted |
 | ADR-059 | Bounded bearer-authenticated M2 project API | Accepted |
+| ADR-060 | Hosted nightly NFR-01 benchmark (absolute 60 s threshold) | Accepted |
 
 ---
 
@@ -823,6 +824,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - The generated OpenAPI document (served at `/api/v1/openapi.json`; no static file is committed) is the contract and is asserted in tests.
 
 **Consequences.** Local tooling can read project/scan/profile summaries and trigger explicit scans without new credentials, paths or unbounded payloads, while the single-token model remains honestly documented (no per-project authorization boundary exists to bypass; isolation is by registered-ID scoping and bearer protection). The hosted 50k NFR-01 benchmark remains later M2 work. M2 is not complete.
+
+---
+
+## ADR-060 — Hosted nightly NFR-01 benchmark (absolute 60 s threshold)
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** NFR-01 requires a cold scan of a 50k-file repository in ≤60 s on a 4-core laptop, excluding dependency downloads (docs/EIS_PRODUCT_SPEC.md). Local gated evidence exists (walker-only 1.719 s locally; full scan+profile 6.062 s locally), but timing assertions in pull-request CI are flaky and slow, and hosted runner hardware differs from the reference laptop.
+
+**Decision.**
+- Add `scripts/benchmark_nfr01.py`: it deterministically generates a synthetic 50,000-file fixture (100 directories × 500 files; 40 `.py` files; 5 allowlisted manifests; no secrets, `.env`, credentials or real contents), registers it, and times the real scan path — bounded walker + detector + manifest parsing + audit-atomic snapshot persist, plus durable profile derivation — in a fresh process, followed by one warm repeat that must produce identical summaries/hashes. Fixture creation is timed/reported separately and excluded from the asserted elapsed, matching the existing local benchmark convention; there are no dependency downloads or network calls.
+- Assertions: exact admitted file/directory counts, no truncation/limit reason, zero manifest issues, exact manifest count, deterministic hashes across runs, and cold scan+profile elapsed ≤60.0 s (the unchanged NFR-01 threshold; walker safety limits are not altered). Violations write a `fail` result and exit non-zero.
+- Publish only a small machine-readable JSON result (environment, fixture parameters, creation/scan/profile/warm timings, threshold, checks, hashes, counts; no absolute paths) as a workflow artifact (30-day retention) plus a concise step summary. The generated fixture is deleted and never uploaded.
+- Run it in a dedicated `.github/workflows/nfr01.yml` on a nightly schedule and manual `workflow_dispatch` only — never on pull requests. Least privilege (`contents: read`), 20-minute timeout, non-cancelling concurrency per ref, full-SHA-pinned actions, no repository secrets, credentials not persisted.
+- No regression-percentage baseline is stored: the nightly gate asserts the absolute NFR-01 threshold only. Hosted timing is evidence for that runner class (ubuntu-latest, 4 vCPU class), not a universal guarantee for the reference laptop.
+
+**Consequences.** NFR-01 has reproducible hosted evidence without slowing or destabilising PR CI, and failure is a visible scheduled-job failure with an artifact. Runner variability remains a documented limitation; any future optimisation must be proposed with before/after hosted data rather than by weakening limits or the threshold. With this slice all M2 roadmap slices have implementation evidence; the milestone completion declaration and retrospective remain an owner decision. M2 is not declared complete by this ADR.
 
 ---
 

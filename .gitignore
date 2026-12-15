@@ -91,3 +91,5 @@ scan-output/
 /EIS_Complete_Project_Vision_and_Technical_Plan.txt
 # Project source from other repositories is read at runtime by path.
 # Do not add sibling project directories here or anywhere in this repository.
+
+benchmark-result/
