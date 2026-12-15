@@ -1257,7 +1257,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** ECS scoring, RRF/applicability retrieval + reuse assessment, PAM adapter, Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `03af48f`):** run `49495328972` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0015/FTS5), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
