@@ -1265,6 +1265,8 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (handoff commit `91b6112`):** run `49601285402` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.12 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
+**Hosted result (handoff commit `7285e1d`):** run `49605027635` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). Across the reruns on this code, every job has passed at least once (macOS 3.11 in `49593650205`, macOS 3.12 in `49601285402`, all other jobs in every run), but no single run has yet reached 13/13. A fresh complete run for this handoff commit is verified separately.
+
 ---
 
 ## 2026-11-27 — OpenCode (M4 second slice: declarative activation pointers)
