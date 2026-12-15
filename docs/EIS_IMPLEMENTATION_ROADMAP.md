@@ -171,13 +171,15 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Tasks.** Package format; `SKILL.md` parser (Agent Skills compatible); manifest/permissions schemas; quarantine extraction; validation stages V1-V9; trust classes; registry storage and version pointers; skill grants; execution recording; built-in skills v1 (declarative); CLI/API.
 
-**Deliverables.** `eis skill install/list/activate/revoke`, 5 built-in skills, validation reports.
+**Deliverables.** `eis skill validate|quarantine|status` (foundation), `eis skill install/list/activate/revoke`, 5 built-in skills, validation reports.
 
 **Tests.** Malicious archive corpus; wildcard/reserved capability rejection; no execution at install; T2 evaluation; grant intersection; revocation; Agent Skills compatibility fixture.
 
 **Security.** SEC-08; executable skills require T2 + A5; dependency changes require approval.
 
 **Acceptance.** A package with path traversal is quarantined; a skill requesting `project.write` cannot write; revocation takes effect on the next request; a standard Agent Skills package loads with EIS metadata.
+
+**First slice implemented (2026-11-27).** Non-executing package foundation (ADR-068, migration `0019_skill_packages`): strict Agent Skills `SKILL.md` subset parser, strict EIS manifest/capability schemas (allowlist only; `project.write` and other reserved/wildcard capabilities rejected), hostile-archive inspection (traversal/drive/UNC/backslash-raw names via `orig_filename`, symlink/special/encrypted entries, duplicates/case collisions, count/size/ratio bombs), quarantine-confined extraction, V1–V9 validation stages with deterministic report hashes, trust classes (all `quarantined-*`), and append-only registry provenance with atomic content-free audit events. CLI `eis skill validate|quarantine|status` only — no activate/execute/install/network paths. **M4 remains in progress:** registry activation/version pointers, grants/revocation, T2 evaluation, execution recording and built-in skills remain.
 
 ---
 
