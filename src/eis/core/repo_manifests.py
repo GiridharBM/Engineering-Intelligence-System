@@ -280,6 +280,11 @@ def _verify(record: ProjectRootRecord) -> None:
         raise WalkError(exc.code) from None
 
 
+def supported_manifest_format(path: str) -> ManifestFormat | None:
+    """Return the allowlisted format for a relative path, or None."""
+    return _supported_format(path)
+
+
 def _supported_format(path: str) -> ManifestFormat | None:
     basename = path.rsplit("/", 1)[-1].casefold()
     return _SUPPORTED_FILENAMES.get(basename)

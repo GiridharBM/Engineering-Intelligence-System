@@ -143,7 +143,7 @@ Current commands:
 | `eis task ...` | Submits/resumes a one-completion task and shows content-free status |
 | `eis task invoke-tool ... --call-json ...` | Explicitly invokes one strict, registered read-only project tool through policy; output defaults to hashes/status only |
 | `eis project register/list/remove` | Explicitly registers, lists or removes local project roots without printing absolute paths |
-| `eis project scan <id>` | Bounded, read-only metadata walk of one registered root; default/per-invocation exclusions, deterministic limits and an incomplete reason; no file contents printed |
+| `eis project scan <id> [--incremental] [--baseline-scan-id ID]` | Bounded, read-only metadata walk of one registered root; default/per-invocation exclusions, deterministic limits and an incomplete reason; `--incremental` reuses hash-verified manifest parses against the current snapshot with full-scan fallback; no file contents printed |
 | `eis project git <id>` | Bounded read-only Git metadata for one registered root; repository kind, validated branch, current commit and aggregate working-tree counts only; no remotes, commit messages, filenames or roots printed |
 | `eis project detect <id>` | Bounded filename heuristics for one registered root; CLI prints detection counts/rules/confidence only (core results carry relative evidence paths); no contents or roots |
 | `eis project manifests <id>` | Bounded summaries for allowlisted manifests/lockfiles only; CLI prints format/counts/fields/declared version/hash, never raw text, scripts, URLs, evidence paths or roots |

@@ -1245,6 +1245,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M2 eighth slice: safe incremental rescan)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file absent; instructions came from the session prompt/handoff), the M2 roadmap, migrations 0011–0013, scan/profile/retention stores, walker limits, root identity checks, audit transaction patterns and CLI output. No migration was added and no old migration was edited. Added `create_project_incremental_scan_snapshot` in `eis.core.project_scans` and `eis project scan --incremental [--baseline-scan-id ID]`. Strategy (ADR-058): a fresh bounded walk always runs with the effective persisted+invocation config — no timestamps are trusted and no file inventory is persisted — so additions/removals/renames/size changes/case collisions/exclusions/root replacement are walker ground truth. Detection is recomputed exactly as a full scan. Every admitted allowlisted manifest candidate is read through `safe_access` under parser caps and SHA-256 hashed; the baseline parse is reused only on exact hash+format match with a current, non-truncated baseline whose summary hash re-verifies and whose walker/detector/parser versions, root SHA/identity and configuration hash all match. Changed/new/failed/oversized candidates are reparsed/issued as the full parser would. Any uncertainty (no/stale/superseded/invalid baseline, version/config/root change, truncated baseline, parser count/byte-limit growth, size change during reads) falls back to the exact full parse with `mode=full_fallback` and a content-free reason; summary excluding the `incremental` block equals a clean full rescan. Recording reuses the existing transactional snapshot lifecycle (baseline superseded, bound profiles stale, audit rollback atomic); retention tombstones untouched; no scheduler.
+
+**Benchmark (gated, local):** `EIS_RUN_PERF=1` test with 40 manifests/120 sources: small-change incremental 0.246s vs full 0.266s (reused=40), large-change (all 40 manifests changed) incremental 0.367s. Incremental still walks and hash-reads unchanged manifests, so ≈full wall-clock is expected; no speedup is claimed and routine CI skips the timing assertions.
+
+**Tests:** `tests/test_project_incremental_scans.py` (12 passed locally, 2 skipped: case-sensitive FS, gated perf) covers unchanged/add/remove/rename/same-size-modify equality vs full rescan, case collision, exclusion+config fallback, stale/invalid/superseded baseline fallback, fake detector-version fallback, truncated-baseline fallback and partial grown scans, root-replacement fail-closed with no new snapshot, excluded/out-of-root read proof via monkeypatched `read_file`, parser-limit fallback, failing-sink and broken-chain rollback, restart persistence, profile stale propagation/history preservation, and CLI privacy/mode output.
+
+**Verify (local):** focused incremental+scans/profiles/retention suites → **40 passed, 2 skipped**; full `pytest -q` → **486 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 123 files; `mypy src` → 70 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (no new packaged files; no migration); Markdown links 44 files / 303 links / 0 broken.
+
+**Remaining M2:** project API and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M2 seventh slice: explicit retention with tombstone purge)
 
 **Status:** implementation complete and locally verified; hosted result appended after push
