@@ -69,6 +69,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-056 | Durable M2 project profiles from snapshots | Accepted |
 | ADR-057 | Explicit M2 retention with tombstone-mediated purge | Accepted |
 | ADR-058 | Safe incremental M2 rescan with hash-verified manifest reuse | Accepted |
+| ADR-059 | Bounded bearer-authenticated M2 project API | Accepted |
 
 ---
 
@@ -805,6 +806,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Recording reuses the existing snapshot transaction: the baseline is superseded through lifecycle rules, bound profiles go stale with `snapshot_superseded`, history is preserved, and audit failure rolls back with no partial state. Retention tombstone protections are untouched. No scheduler is introduced.
 
 **Consequences.** Unchanged manifests skip re-parsing but are still walked and hash-read, so incremental cost is lower-bounded by metadata walk + manifest reads; local gated measurements (40 manifests/120 sources) showed incremental ≈ full wall-clock, and no speedup is promised. Correctness is prioritised over savings: same-size edits are caught by content hash, removals/renames by the fresh walk, and every doubtful case degrades to the full path. A project API and the hosted 50k NFR-01 benchmark remain later M2 work. M2 is not complete.
+
+---
+
+## ADR-059 — Bounded bearer-authenticated M2 project API
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** The CLI is the complete local M2 interface, but other local tooling needs the same safe summaries over the existing authenticated HTTP API. Project data is sensitive-adjacent (roots, evidence, dependencies), the API has a single local bearer token with no per-project ACLs, and reads must never trigger implicit scans or mutate state beyond existing store reconciliation.
+
+**Decision.**
+- Add five bearer-authenticated routes under `/api/v1/projects/{project_id}`: project summary, scan page, current scan, profile page, current profile, plus an explicit `POST .../scans`. No other project operations are exposed over HTTP; the CLI remains the complete local interface (register/remove/labels/exclusions/git/detect/manifests/retention stay CLI-only). No migration is added.
+- Projects resolve only by registered project ID through the existing stores; request/response schemas are strict (`extra=forbid`), IDs are validated, limits are 1–100, unknown/duplicate query fields are rejected, and scan requests accept only bounded walker limits/exclusion patterns. Responses contain only IDs, statuses, timestamps, component versions, hashes, counts, completeness/confidence and content-free limit/stale/fallback codes — never absolute roots (only root SHA-256/identity), source or manifest contents, dependency values, settings values, remotes, credentials or audit payloads. Evidence paths are relative, returned only with explicit `include_evidence=true`, and capped at 100.
+- History pagination uses opaque HMAC-signed cursors (keyed by the local token, like audit cursors) binding project ID, kind, `after_id` and the head item (`head_id`/`head_created_ms`); malformed/wrong-project/wrong-kind cursors are 422 and head changes or out-of-window positions are 409 `stale_cursor`. Pages are served from the newest ≤100 rows; no implicit scans occur on reads, and store reconciliation semantics are preserved (removed roots report `root_status=removed` with history, replaced roots report `replaced`).
+- `POST .../scans` is explicit only and reuses the existing full/incremental scan services with persisted exclusions merged, the existing audit transactions (actor `api_user`) and bounded walker/parser caps; there are no background jobs. Broken audit chains fail closed with 503 and no partial scan/state change; root replacement is 409 and missing projects 404, with content-free error codes only.
+- The generated OpenAPI document (served at `/api/v1/openapi.json`; no static file is committed) is the contract and is asserted in tests.
+
+**Consequences.** Local tooling can read project/scan/profile summaries and trigger explicit scans without new credentials, paths or unbounded payloads, while the single-token model remains honestly documented (no per-project authorization boundary exists to bypass; isolation is by registered-ID scoping and bearer protection). The hosted 50k NFR-01 benchmark remains later M2 work. M2 is not complete.
 
 ---
 

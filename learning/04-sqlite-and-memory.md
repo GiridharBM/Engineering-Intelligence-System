@@ -169,6 +169,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M2 durable profiles | Migration 0012: immutable `project_profiles` derived from stored snapshots (deterministic hash, bounded normalized fields/evidence, completeness/confidence); lifecycle-only transitions, one current per project, stale propagation without deletion |
 | M2 retention tombstones | Migration 0013: permanent `project_retention_tombstones` + conditional delete triggers; purge deletes only unreferenced superseded/stale rows atomically with audit, preserving tombstone/audit provenance; bodies unrecoverable without backup |
 | M2 incremental rescan | No schema change: baseline binding (scan ID/summary hash/mode/counts) lives in the snapshot summary `incremental` block under the existing append-only triggers; fresh walker metadata is ground truth, manifest reuse is hash-verified, uncertainty falls back to full scan |
+| M2 project API | No schema change: HTTP reads/writes go through the existing root/scan stores (reconciliation + audit transactions preserved); cursors are HMAC-signed with the local token and bind project/kind/head item; no new tables or migrations |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |

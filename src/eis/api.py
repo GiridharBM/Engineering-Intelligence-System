@@ -28,7 +28,16 @@ from eis.core.audit_chain import AuditIntegrityError
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
+from eis.core.project_scans import (
+    ProjectScanError,
+    ScanProfile,
+    ScanSnapshot,
+    create_project_incremental_scan_snapshot,
+    create_project_scan_snapshot,
+    validate_project_id,
+)
 from eis.core.project_tools import ReadOnlyProjectTools
+from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.runtime import RuntimeStateError, SessionTaskRuntime, TaskRecord
 from eis.core.structured_logging import CorrelationLoggingMiddleware
 from eis.core.task_approval import RegisteredProjectWriteProposer
@@ -40,6 +49,7 @@ from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.plans import PlanStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
+from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
 
 
@@ -221,6 +231,289 @@ def _strict_audit_query(request: Request) -> None:
         raise HTTPException(status_code=422, detail="duplicate_query_parameter")
     if not set(names) <= {"limit", "cursor"}:
         raise HTTPException(status_code=422, detail="unexpected_query_parameter")
+
+
+class ProjectSummaryResponse(BaseModel):
+    project_id: str
+    root_status: str
+    root_sha256: str | None
+    root_identity: str | None
+    settings_version: int | None
+    label_count: int | None
+    exclusion_count: int | None
+    current_scan_id: str | None
+    current_profile_id: str | None
+
+
+class IncrementalSummaryResponse(BaseModel):
+    mode: str
+    baseline_scan_id: str | None
+    fallback_reason: str | None
+    reused_manifests: int
+    reparsed_manifests: int
+
+
+class SnapshotSummaryResponse(BaseModel):
+    scan_id: str
+    project_id: str
+    status: str
+    is_current: bool
+    created_at_ms: int
+    completed_at_ms: int
+    walker_version: str
+    detector_version: str
+    parser_version: str
+    config_hash: str
+    summary_hash: str
+    truncated: bool
+    limit_reason: str | None
+    stale_reason: str | None
+    superseded_by: str | None
+    case_collision_groups: int
+    directories: int
+    excluded: int
+    file_count: int
+    total_bytes: int
+    detection_count: int
+    manifest_count: int
+    manifest_issue_count: int
+    evidence_paths: list[str]
+    incremental: IncrementalSummaryResponse | None
+
+
+class SnapshotPageResponse(BaseModel):
+    items: list[SnapshotSummaryResponse]
+    next_cursor: str | None
+
+
+class ProfileSummaryResponse(BaseModel):
+    profile_id: str
+    project_id: str
+    snapshot_id: str
+    status: str
+    is_current: bool
+    completeness: str
+    confidence: str
+    truncated: bool
+    limit_reason: str | None
+    stale_reason: str | None
+    superseded_by: str | None
+    created_at_ms: int
+    profile_hash: str
+    config_hash: str
+    summary_hash: str
+    walker_version: str
+    detector_version: str
+    parser_version: str
+    language_count: int
+    framework_count: int
+    build_system_count: int
+    dependency_count: int
+    evidence_paths: list[str]
+
+
+class ProfilePageResponse(BaseModel):
+    items: list[ProfileSummaryResponse]
+    next_cursor: str | None
+
+
+class ProjectScanRequest(StrictModel):
+    incremental: bool = False
+    baseline_scan_id: str | None = Field(default=None, pattern=r"^scan_[0-9a-f]{32}$")
+    max_files: int = Field(default=10_000, ge=1, le=100_000)
+    max_depth: int = Field(default=32, ge=0, le=128)
+    max_bytes: int = Field(default=256 * 1024 * 1024, ge=0, le=8 * 1024 * 1024 * 1024)
+    exclude: list[str] = Field(default_factory=list, max_length=100)
+
+
+class ProjectScanResponse(SnapshotSummaryResponse):
+    mode: str
+    baseline_scan_id: str | None
+    fallback_reason: str | None
+    reused_manifests: int
+    reparsed_manifests: int
+
+
+@dataclass(frozen=True)
+class _ProjectCursor:
+    project_id: str
+    kind: str
+    after_id: str
+    head_id: str
+    head_created_ms: int
+
+    def body(self) -> dict[str, object]:
+        return {
+            "after_id": self.after_id,
+            "head_created_ms": self.head_created_ms,
+            "head_id": self.head_id,
+            "kind": self.kind,
+            "project_id": self.project_id,
+            "v": 1,
+        }
+
+
+def _encode_project_cursor(cursor: _ProjectCursor, key: str) -> str:
+    raw = json.dumps(cursor.body(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    signature = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    return f"{_b64encode(raw)}.{_b64encode(signature)}"
+
+
+def _decode_project_cursor(value: str, key: str) -> _ProjectCursor:
+    if not _CURSOR_RE.fullmatch(value):
+        raise ValueError("invalid cursor encoding")
+    body, signature = value.split(".", 1)
+    raw = _b64decode(body)
+    expected = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, _b64decode(signature)):
+        raise ValueError("cursor signature mismatch")
+    payload = json.loads(raw)
+    expected_fields = {"after_id", "head_created_ms", "head_id", "kind", "project_id", "v"}
+    if not isinstance(payload, dict) or set(payload) != expected_fields:
+        raise ValueError("invalid cursor fields")
+    if payload["v"] != 1 or payload["kind"] not in {"scan", "profile"}:
+        raise ValueError("unsupported cursor")
+    if type(payload["head_created_ms"]) is not int or payload["head_created_ms"] < 1:
+        raise ValueError("invalid cursor head")
+    for field in ("after_id", "head_id", "project_id"):
+        if not isinstance(payload[field], str) or not payload[field] or len(payload[field]) > 128:
+            raise ValueError("invalid cursor field")
+    return _ProjectCursor(
+        project_id=payload["project_id"],
+        kind=payload["kind"],
+        after_id=payload["after_id"],
+        head_id=payload["head_id"],
+        head_created_ms=payload["head_created_ms"],
+    )
+
+
+def _strict_project_query(request: Request) -> None:
+    names = [name for name, _ in request.query_params.multi_items()]
+    if len(names) != len(set(names)):
+        raise HTTPException(status_code=422, detail="duplicate_query_parameter")
+    if not set(names) <= {"limit", "cursor", "include_evidence"}:
+        raise HTTPException(status_code=422, detail="unexpected_query_parameter")
+
+
+def _summary_int(summary: dict[str, object], key: str) -> int:
+    value = summary.get(key)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _scan_section_int(summary: dict[str, object], key: str) -> int:
+    scan = summary.get("scan")
+    if isinstance(scan, dict):
+        value = scan.get(key)
+        return value if type(value) is int and value >= 0 else 0
+    return 0
+
+
+def _bounded_evidence(paths: list[str]) -> list[str]:
+    unique = sorted(
+        {path for path in paths if isinstance(path, str) and path}, key=lambda p: (p.casefold(), p)
+    )
+    return unique[:100]
+
+
+def _snapshot_summary(snapshot: ScanSnapshot, *, include_evidence: bool) -> SnapshotSummaryResponse:
+    evidence: list[str] = []
+    if include_evidence:
+        detections = snapshot.summary.get("detections")
+        if isinstance(detections, list):
+            for item in detections:
+                if isinstance(item, dict) and isinstance(item.get("evidence_paths"), list):
+                    evidence.extend(
+                        str(path) for path in item["evidence_paths"] if isinstance(path, str)
+                    )
+    manifests = snapshot.summary.get("manifests")
+    issues = snapshot.summary.get("manifest_issues")
+    detections = snapshot.summary.get("detections")
+    incremental_block = snapshot.summary.get("incremental")
+    incremental: IncrementalSummaryResponse | None = None
+    if isinstance(incremental_block, dict):
+        mode = incremental_block.get("mode")
+        baseline = incremental_block.get("baseline_scan_id")
+        fallback = incremental_block.get("fallback_reason")
+        reused = incremental_block.get("reused_manifests")
+        reparsed = incremental_block.get("reparsed_manifests")
+        incremental = IncrementalSummaryResponse(
+            mode=mode if isinstance(mode, str) else "full",
+            baseline_scan_id=baseline if isinstance(baseline, str) else None,
+            fallback_reason=fallback if isinstance(fallback, str) else None,
+            reused_manifests=reused if type(reused) is int and reused >= 0 else 0,
+            reparsed_manifests=reparsed if type(reparsed) is int and reparsed >= 0 else 0,
+        )
+    return SnapshotSummaryResponse(
+        scan_id=snapshot.scan_id,
+        project_id=snapshot.project_id,
+        status=snapshot.status,
+        is_current=snapshot.is_current,
+        created_at_ms=snapshot.created_at_ms,
+        completed_at_ms=snapshot.completed_at_ms,
+        walker_version=snapshot.walker_version,
+        detector_version=snapshot.detector_version,
+        parser_version=snapshot.parser_version,
+        config_hash=snapshot.config_hash,
+        summary_hash=snapshot.summary_hash,
+        truncated=snapshot.truncated,
+        limit_reason=snapshot.limit_reason,
+        stale_reason=snapshot.stale_reason,
+        superseded_by=snapshot.superseded_by,
+        case_collision_groups=_summary_int(snapshot.summary, "case_collision_groups"),
+        directories=_scan_section_int(snapshot.summary, "directories"),
+        excluded=_scan_section_int(snapshot.summary, "excluded"),
+        file_count=_scan_section_int(snapshot.summary, "file_count"),
+        total_bytes=_scan_section_int(snapshot.summary, "total_bytes"),
+        detection_count=len(detections) if isinstance(detections, list) else 0,
+        manifest_count=len(manifests) if isinstance(manifests, list) else 0,
+        manifest_issue_count=len(issues) if isinstance(issues, list) else 0,
+        evidence_paths=_bounded_evidence(evidence) if include_evidence else [],
+        incremental=incremental,
+    )
+
+
+def _profile_count(profile: ScanProfile, key: str) -> int:
+    value = profile.profile.get(key)
+    return len(value) if isinstance(value, list) else 0
+
+
+def _profile_summary(profile: ScanProfile, *, include_evidence: bool) -> ProfileSummaryResponse:
+    evidence: list[str] = []
+    if include_evidence:
+        for key in ("build_systems", "frameworks", "languages"):
+            items = profile.profile.get(key)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("evidence_paths"), list):
+                        evidence.extend(
+                            str(path) for path in item["evidence_paths"] if isinstance(path, str)
+                        )
+    dependencies = profile.profile.get("dependencies")
+    return ProfileSummaryResponse(
+        profile_id=profile.profile_id,
+        project_id=profile.project_id,
+        snapshot_id=profile.snapshot_id,
+        status=profile.status,
+        is_current=profile.is_current,
+        completeness=profile.completeness,
+        confidence=profile.confidence,
+        truncated=profile.truncated,
+        limit_reason=profile.limit_reason,
+        stale_reason=profile.stale_reason,
+        superseded_by=profile.superseded_by,
+        created_at_ms=profile.created_at_ms,
+        profile_hash=profile.profile_hash,
+        config_hash=profile.config_hash,
+        summary_hash=profile.summary_hash,
+        walker_version=profile.walker_version,
+        detector_version=profile.detector_version,
+        parser_version=profile.parser_version,
+        language_count=_profile_count(profile, "languages"),
+        framework_count=_profile_count(profile, "frameworks"),
+        build_system_count=_profile_count(profile, "build_systems"),
+        dependency_count=len(dependencies) if isinstance(dependencies, list) else 0,
+        evidence_paths=_bounded_evidence(evidence) if include_evidence else [],
+    )
 
 
 RuntimeFactory = Callable[[], SessionTaskRuntime]
@@ -707,6 +1000,302 @@ def create_app(
                 failed_seq=None,
                 failure=None,
             ),
+        )
+
+    def project_stores() -> tuple[ProjectRootStore, ProjectScanStore]:
+        configured = settings()
+        database = default_database(configured)
+        roots = ProjectRootStore(
+            database,
+            reserved_paths=(configured.data_dir, configured.config_dir),
+        )
+        return roots, ProjectScanStore(database)
+
+    def _api_project_id(project_id: str) -> str:
+        try:
+            return validate_project_id(project_id)
+        except ProjectScanError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from None
+
+    def _http_project_error(exc: ProjectScanError | WalkError) -> HTTPException:
+        code = exc.code
+        if code in {
+            "project_unavailable",
+            "snapshot_not_found",
+            "profile_not_found",
+            "snapshot_not_current",
+            "profile_not_current",
+        }:
+            return HTTPException(status_code=404, detail=code)
+        if code == "project_root_replaced":
+            return HTTPException(status_code=409, detail=code)
+        return HTTPException(status_code=422, detail=code)
+
+    def _paginate(
+        items: list[object],
+        *,
+        kind: str,
+        project_id: str,
+        limit: int,
+        cursor: str | None,
+        item_id: Callable[[object], str],
+        item_created: Callable[[object], int],
+    ) -> tuple[list[object], str | None]:
+        start = 0
+        if cursor is not None:
+            try:
+                decoded = _decode_project_cursor(cursor, expected_token())
+            except (ValueError, UnicodeError, json.JSONDecodeError):
+                raise HTTPException(status_code=422, detail="invalid_cursor") from None
+            if decoded.project_id != project_id or decoded.kind != kind:
+                raise HTTPException(status_code=422, detail="invalid_cursor")
+            if not items:
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            if (
+                item_id(items[0]) != decoded.head_id
+                or item_created(items[0]) != decoded.head_created_ms
+            ):
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            ids = [item_id(item) for item in items]
+            if decoded.after_id not in ids:
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            start = ids.index(decoded.after_id) + 1
+        selected = items[start : start + limit]
+        next_cursor = None
+        if items and start + len(selected) < len(items):
+            next_cursor = _encode_project_cursor(
+                _ProjectCursor(
+                    project_id=project_id,
+                    kind=kind,
+                    after_id=item_id(selected[-1]),
+                    head_id=item_id(items[0]),
+                    head_created_ms=item_created(items[0]),
+                ),
+                expected_token(),
+            )
+        return selected, next_cursor
+
+    @app.get(
+        "/api/v1/projects/{project_id}",
+        response_model=ProjectSummaryResponse,
+        dependencies=[Depends(authorize)],
+        tags=["projects"],
+    )
+    def get_project(project_id: str) -> ProjectSummaryResponse:
+        project_id = _api_project_id(project_id)
+        roots, scans = project_stores()
+        try:
+            record = roots.get(project_id)
+            if record is None:
+                history = scans.list_snapshots(project_id, limit=1, actor="api_user")
+                if not history:
+                    raise HTTPException(status_code=404, detail="project_not_found")
+                latest = history[0]
+                return ProjectSummaryResponse(
+                    project_id=project_id,
+                    root_status="removed",
+                    root_sha256=latest.root_sha256,
+                    root_identity=latest.root_identity,
+                    settings_version=None,
+                    label_count=None,
+                    exclusion_count=None,
+                    current_scan_id=None,
+                    current_profile_id=None,
+                )
+            configured_settings = scans.get_settings(project_id)
+            current_scan_id: str | None = None
+            current_profile_id: str | None = None
+            try:
+                current_scan_id = scans.get_current_snapshot(project_id, actor="api_user").scan_id
+            except ProjectScanError:
+                current_scan_id = None
+            try:
+                current_profile_id = scans.get_current_profile(
+                    project_id, actor="api_user"
+                ).profile_id
+            except ProjectScanError:
+                current_profile_id = None
+            return ProjectSummaryResponse(
+                project_id=project_id,
+                root_status=root_status(record),
+                root_sha256=hashlib.sha256(record.root_path.encode("utf-8")).hexdigest(),
+                root_identity=record.root_identity,
+                settings_version=configured_settings.version,
+                label_count=len(configured_settings.labels),
+                exclusion_count=len(configured_settings.exclusions),
+                current_scan_id=current_scan_id,
+                current_profile_id=current_profile_id,
+            )
+        except HTTPException:
+            raise
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except ProjectScanError as exc:
+            raise _http_project_error(exc) from None
+
+    @app.get(
+        "/api/v1/projects/{project_id}/scans",
+        response_model=SnapshotPageResponse,
+        dependencies=[Depends(authorize), Depends(_strict_project_query)],
+        tags=["projects"],
+    )
+    def list_project_scans(
+        project_id: str,
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+        include_evidence: bool = Query(default=False),
+    ) -> SnapshotPageResponse:
+        project_id = _api_project_id(project_id)
+        _roots, scans = project_stores()
+        try:
+            items = list(scans.list_snapshots(project_id, limit=100, actor="api_user"))
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except ProjectScanError as exc:
+            raise _http_project_error(exc) from None
+        selected, next_cursor = _paginate(
+            list(items),
+            kind="scan",
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: item.scan_id,  # type: ignore[attr-defined]
+            item_created=lambda item: item.created_at_ms,  # type: ignore[attr-defined]
+        )
+        return SnapshotPageResponse(
+            items=[
+                _snapshot_summary(item, include_evidence=include_evidence)  # type: ignore[arg-type]
+                for item in selected
+            ],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/projects/{project_id}/scans/current",
+        response_model=SnapshotSummaryResponse,
+        dependencies=[Depends(authorize), Depends(_strict_project_query)],
+        tags=["projects"],
+    )
+    def get_current_project_scan(
+        project_id: str,
+        include_evidence: bool = Query(default=False),
+    ) -> SnapshotSummaryResponse:
+        project_id = _api_project_id(project_id)
+        _roots, scans = project_stores()
+        try:
+            snapshot = scans.get_current_snapshot(project_id, actor="api_user")
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except ProjectScanError as exc:
+            raise _http_project_error(exc) from None
+        return _snapshot_summary(snapshot, include_evidence=include_evidence)
+
+    @app.get(
+        "/api/v1/projects/{project_id}/profiles",
+        response_model=ProfilePageResponse,
+        dependencies=[Depends(authorize), Depends(_strict_project_query)],
+        tags=["projects"],
+    )
+    def list_project_profiles(
+        project_id: str,
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+        include_evidence: bool = Query(default=False),
+    ) -> ProfilePageResponse:
+        project_id = _api_project_id(project_id)
+        _roots, scans = project_stores()
+        try:
+            items = list(scans.list_profiles(project_id, limit=100, actor="api_user"))
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except ProjectScanError as exc:
+            raise _http_project_error(exc) from None
+        selected, next_cursor = _paginate(
+            list(items),
+            kind="profile",
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: item.profile_id,  # type: ignore[attr-defined]
+            item_created=lambda item: item.created_at_ms,  # type: ignore[attr-defined]
+        )
+        return ProfilePageResponse(
+            items=[
+                _profile_summary(item, include_evidence=include_evidence)  # type: ignore[arg-type]
+                for item in selected
+            ],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/projects/{project_id}/profiles/current",
+        response_model=ProfileSummaryResponse,
+        dependencies=[Depends(authorize), Depends(_strict_project_query)],
+        tags=["projects"],
+    )
+    def get_current_project_profile(
+        project_id: str,
+        include_evidence: bool = Query(default=False),
+    ) -> ProfileSummaryResponse:
+        project_id = _api_project_id(project_id)
+        _roots, scans = project_stores()
+        try:
+            profile = scans.get_current_profile(project_id, actor="api_user")
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except ProjectScanError as exc:
+            raise _http_project_error(exc) from None
+        return _profile_summary(profile, include_evidence=include_evidence)
+
+    @app.post(
+        "/api/v1/projects/{project_id}/scans",
+        response_model=ProjectScanResponse,
+        dependencies=[Depends(authorize)],
+        tags=["projects"],
+    )
+    def run_project_scan(project_id: str, payload: ProjectScanRequest) -> ProjectScanResponse:
+        project_id = _api_project_id(project_id)
+        roots, scans = project_stores()
+        try:
+            scan_config = WalkConfig(
+                max_files=payload.max_files,
+                max_depth=payload.max_depth,
+                max_total_bytes=payload.max_bytes,
+                exclude_patterns=tuple(payload.exclude),
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="invalid_scan_config") from None
+        try:
+            if payload.incremental or payload.baseline_scan_id is not None:
+                created = create_project_incremental_scan_snapshot(
+                    roots,
+                    scans,
+                    project_id,
+                    walk_config=scan_config,
+                    baseline_scan_id=payload.baseline_scan_id,
+                    actor="api_user",
+                )
+            else:
+                created = create_project_scan_snapshot(
+                    roots,
+                    scans,
+                    project_id,
+                    walk_config=scan_config,
+                    actor="api_user",
+                )
+        except AuditIntegrityError:
+            raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+        except (ProjectScanError, WalkError) as exc:
+            raise _http_project_error(exc) from None
+        info = created.incremental
+        summary = _snapshot_summary(created.snapshot, include_evidence=False)
+        return ProjectScanResponse(
+            **summary.model_dump(),
+            mode=info.mode if info else "full",
+            baseline_scan_id=info.baseline_scan_id if info else None,
+            fallback_reason=info.fallback_reason if info else None,
+            reused_manifests=info.reused_manifests if info else 0,
+            reparsed_manifests=info.reparsed_manifests if info else 0,
         )
 
     return app
