@@ -1257,7 +1257,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** grants with intersection/revocation semantics, T2 evaluation, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `bed39fe`):** run `49576125964` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
