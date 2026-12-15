@@ -15,6 +15,7 @@ from eis.core.incidents import IncidentError
 from eis.core.skill_packages import (
     SKILL_PARSER_VERSION,
     VALIDATOR_VERSION,
+    ActiveVersionRecord,
     SkillPackageDraft,
     SkillPackageRecord,
     StageResult,
@@ -143,6 +144,206 @@ class SkillPackageStore:
                 (limit,),
             ).fetchall()
         return tuple(_package_from_row(row) for row in rows)
+
+    def get_package_by_hash(self, package_hash: str) -> SkillPackageRecord:
+        if not isinstance(package_hash, str) or not _HASH_RE.fullmatch(package_hash):
+            raise IncidentError("package_not_found")
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_packages WHERE package_hash = ?", (package_hash,)
+            ).fetchone()
+        if row is None:
+            raise IncidentError("package_not_found")
+        return _package_from_row(row)
+
+    def set_active_pointer(
+        self,
+        *,
+        skill_name: str,
+        package_id: str,
+        package_hash: str,
+        version: str,
+        actor: str = "user",
+    ) -> ActiveVersionRecord:
+        """Atomically point a skill name at one package version (idempotent)."""
+        _validate_actor(actor)
+        if not re.fullmatch(r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name):
+            raise IncidentError("invalid_identifier")
+        if not _PACKAGE_ID_RE.fullmatch(package_id) or not _HASH_RE.fullmatch(package_hash):
+            raise IncidentError("invalid_identifier")
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                    (skill_name,),
+                ).fetchone()
+                if existing is not None and str(existing["status"]) == "active":
+                    if (
+                        str(existing["package_id"]) == package_id
+                        and str(existing["package_hash"]) == package_hash
+                    ):
+                        return _pointer_from_row(existing)
+                    action = "switched"
+                elif existing is not None:
+                    action = "activated"
+                else:
+                    action = "activated"
+                if existing is None:
+                    connection.execute(
+                        """
+                        INSERT INTO skill_active_versions
+                            (skill_name, package_id, package_hash, version, status,
+                             created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 'active', ?, ?)
+                        """,
+                        (skill_name, package_id, package_hash, version, now, now),
+                    )
+                else:
+                    connection.execute(
+                        """
+                        UPDATE skill_active_versions
+                        SET package_id = ?, package_hash = ?, version = ?,
+                            status = 'active', updated_at = ?
+                        WHERE skill_name = ?
+                        """,
+                        (package_id, package_hash, version, now, skill_name),
+                    )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_version_activated"
+                    if action == "activated"
+                    else "skill_version_switched",
+                    actor=actor,
+                    subject_type="skill",
+                    subject_id=skill_name,
+                    decision=action,
+                    occurred_at_ms=now,
+                    payload={
+                        "action": action,
+                        "package_hash": package_hash,
+                        "package_id": package_id,
+                        "skill_name": skill_name,
+                        "version": version,
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                    (skill_name,),
+                ).fetchone()
+                assert row is not None
+                return _pointer_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("activation_write_failed") from None
+
+    def clear_pointer(
+        self,
+        skill_name: str,
+        *,
+        status: str,
+        actor: str = "user",
+    ) -> ActiveVersionRecord:
+        """Atomically deactivate/revoke the pointer (effective next lookup)."""
+        _validate_actor(actor)
+        if status not in {"deactivated", "revoked"}:
+            raise IncidentError("invalid_identifier")
+        if not re.fullmatch(r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name):
+            raise IncidentError("invalid_identifier")
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                    (skill_name,),
+                ).fetchone()
+                if existing is None:
+                    raise IncidentError("skill_not_found")
+                if str(existing["status"]) == status:
+                    return _pointer_from_row(existing)
+                if str(existing["status"]) != "active":
+                    raise IncidentError("skill_not_found")
+                connection.execute(
+                    """
+                    UPDATE skill_active_versions
+                    SET status = ?, updated_at = ? WHERE skill_name = ?
+                    """,
+                    (status, now, skill_name),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_version_deactivated"
+                    if status == "deactivated"
+                    else "skill_version_revoked",
+                    actor=actor,
+                    subject_type="skill",
+                    subject_id=skill_name,
+                    decision=status,
+                    occurred_at_ms=now,
+                    payload={
+                        "action": status,
+                        "package_hash": str(existing["package_hash"]),
+                        "package_id": str(existing["package_id"]),
+                        "previous_status": "active",
+                        "skill_name": skill_name,
+                        "version": str(existing["version"]),
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                    (skill_name,),
+                ).fetchone()
+                assert row is not None
+                return _pointer_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("activation_write_failed") from None
+
+    def get_active_pointer(self, skill_name: str) -> ActiveVersionRecord | None:
+        with self._database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM skill_active_versions
+                WHERE skill_name = ? AND status = 'active'
+                """,
+                (skill_name,),
+            ).fetchone()
+        return _pointer_from_row(row) if row is not None else None
+
+    def get_pointer(self, skill_name: str) -> ActiveVersionRecord | None:
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                (skill_name,),
+            ).fetchone()
+        return _pointer_from_row(row) if row is not None else None
+
+    def list_pointers(self, *, limit: int = 100) -> tuple[ActiveVersionRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM skill_active_versions
+                ORDER BY skill_name, rowid LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return tuple(_pointer_from_row(row) for row in rows)
+
+
+def _pointer_from_row(row: sqlite3.Row) -> ActiveVersionRecord:
+    return ActiveVersionRecord(
+        skill_name=str(row["skill_name"]),
+        package_id=str(row["package_id"]),
+        package_hash=str(row["package_hash"]),
+        version=str(row["version"]),
+        status=cast(Literal["active", "deactivated", "revoked"], str(row["status"])),
+        created_at_ms=int(row["created_at"]),
+        updated_at_ms=int(row["updated_at"]),
+    )
 
 
 def _validate_actor(actor: str) -> None:

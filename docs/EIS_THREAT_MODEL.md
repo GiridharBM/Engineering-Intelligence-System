@@ -180,6 +180,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Sensitive information disclosure | LLM02 | SEC-06, SEC-13, no C3 in context, pre-egress pattern redaction | Novel/encoded/split secret formats may evade; redaction is not complete DLP |
 | Supply chain (deps, skills, actions) | LLM03 | SEC-08, SEC-12, lockfiles, provenance | Zero-day in pinned dep |
 | Malicious skill package | Archive traversal/symlink/bomb escapes quarantine, or metadata smuggles capabilities (esp. `project.write`) | Raw-name + type/size/ratio inspection before extraction, quarantine-confined copies, strict frontmatter/manifest schemas, capability allowlist with reserved rejection, trust classes, content-free reports (ADR-068) |
+| Unsafe skill activation | Executable/invalid package activated, wrong version pinned, or revocation not effective | Declarative-only activation by registry ID/hash, one pointer per name, atomic audited switch/deactivate/revoke effective on next lookup, prior pointers preserved on audit failure (ADR-069) |
 | Data/model poisoning (memory) | LLM04 | Verified state requires run evidence; provenance | User-approved bad evidence |
 | Improper output handling | LLM05 | Schema validation, no eval/exec of model text | None known for execution path |
 | Excessive agency | LLM06 | Capability model, approvals, role ceilings | User over-approval |

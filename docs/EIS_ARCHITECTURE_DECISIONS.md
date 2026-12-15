@@ -79,6 +79,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-066 | Optional PAM adapter: EIS-defined contract, null default, consent-gated HTTP | Accepted |
 | ADR-067 | One-way Obsidian projection: vault-confined, drift-guarded, archive-not-delete | Accepted |
 | ADR-068 | Non-executing M4 skill packages: strict SKILL.md/manifest schemas, quarantine-first validation | Accepted |
+| ADR-069 | Declarative skill activation pointers: atomic audited transitions, no grants | Accepted |
 
 ---
 
@@ -988,6 +989,22 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - CLI is validate/quarantine/status only (`eis skill validate|quarantine|status`). No activate/execute/API routes, dependency installation, network or provider calls.
 
 **Consequences.** A standard Agent Skills package loads with EIS metadata while malicious archives are contained and evidence-bound, and no package can influence execution or permissions. Later M4 slices (activation, grants with intersection/revocation, T2 evaluation, execution recording, built-in declarative skills) must build on this registry without weakening V1–V9 or the reserved-capability rules. M4 is not complete.
+
+---
+
+## ADR-069 — Declarative skill activation pointers: atomic audited transitions, no grants
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Validated packages (ADR-068) need version management before any grant or execution slice: one active version per skill identity, atomic switching, and immediate deactivation/revocation semantics without deleting history. Executable-trust packages must stay inactive until T2 evaluation and A5 authorization exist in later slices.
+
+**Decision.**
+- Add migration `0020_skill_activation`: `skill_active_versions` holds exactly one pointer row per skill name (package ID/hash, version, status `active|deactivated|revoked`), identity-immutable (skill name and creation time never change; only pointer/status/updated_at lifecycle updates are trigger-allowed; deletes abort). Package rows from migration 0019 are untouched and remain queryable.
+- Activation resolves packages only by registry package ID or package hash (`activate_skill` rejects path-like/malformed identifiers) and only for `quarantined-declarative` packages in `quarantined` status with parsed name/version. Executable trust → `activation_denied_executable`; invalid/other trust or wrong status → `activation_denied_invalid`; unknown → `package_not_found`. Activation grants nothing, runs nothing, installs nothing, and exposes no files outside quarantine.
+- Transitions are single `BEGIN IMMEDIATE` transactions with content-free chained audit events (`skill_version_activated`, `skill_version_switched`, `skill_version_deactivated`, `skill_version_revoked`): activating the already-active package is an idempotent no-op (no duplicate event); switching versions updates the pointer atomically; deactivate/revoke set status immediately so the next `get_active_pointer` lookup returns nothing. Broken chains or failing audit sinks roll back and leave the prior pointer unchanged. History is preserved in package rows, pointer rows, and the audit chain.
+- CLI is explicit and summary-first: `eis skill activate <id-or-hash>`, `deactivate <name>`, `revoke <name>`, `pointers` — IDs, hashes, versions, statuses and timestamps only, never package text or quarantine/absolute paths. No grants, execution, T2, built-ins or API routes in this slice.
+
+**Consequences.** Operators can pin exactly one validated declarative version per skill and switch/revoke it atomically with a complete audit trail, while executable packages and capability grants remain impossible until their dedicated slices. M4 is not complete.
 
 ---
 
