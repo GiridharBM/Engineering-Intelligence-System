@@ -136,6 +136,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Retrieval scope escape / silent filtering | Cross-project leakage, wrong-context ECS reuse, or applicability drops hidden from the operator | Scope filter applied in every candidate source; scores matched by exact target-context hash or recomputed ephemerally (labelled); hard-filter exclusions counted with codes (ADR-064); read-only retrieval writes nothing |
 | Reuse overclaim | Hypothetical fix presented as verified/recommended, or differences invented from prose | Evidence-backed dimensions only (unknown otherwise); <3 comparable → insufficient_evidence; solution hashed only, labelled hypothesis; missing/stale/partial profiles fail closed (ADR-065) |
 | PAM egress / untrusted remote results | Query or incident text sent without consent; malicious or malformed remote payloads poison ranking or leak data | Explicit config + durable C2 consent gate before transport (C3 refused, zero calls on denial); strict schema/size/time bounds with snippets discarded; candidates labelled untrusted, scope-rechecked, deduped; failures fall back locally with safe notices (ADR-066) |
+| Vault escape / note overwrite | Projection writes escape `<vault>/EIS/`, clobber user notes, or silently accept drifted files | Resolved-boundary + link/special-file rejection (Windows junctions included), deterministic basenames, recorded-hash drift refusal (per-file confirm only; unrecorded never overwritten), archive-not-delete, atomic replace with cleanup (ADR-067) |
 
 ### B5 — Skills
 

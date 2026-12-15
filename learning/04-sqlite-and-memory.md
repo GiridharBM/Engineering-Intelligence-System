@@ -176,6 +176,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M3 retrieval (RRF) | No schema change: read-only fusion of FTS + signature/error-code + structured candidates (k=60), ECS rerank (matched persisted or ephemeral compute, labelled), counted applicability exclusions; retrieval writes no scores or audit events |
 | M3 reuse assessments | Migration 0017: append-only `reuse_assessments` (verdict, dimension outcomes/differences JSON, context/facts hashes, solution hash only); five profile-evidenced dimensions, <3 comparable → insufficient_evidence, missing/stale/partial profiles fail closed |
 | M3 PAM adapter | No schema change: null default; bounded consent-gated HTTP adapter for the §7 contract only (strict validation, snippets discarded, circuit breaker); remote candidates untrusted/scope-rechecked, failures fall back locally; durable `pam` C2 consent via existing gate |
+| M3 Obsidian projection | Migration 0018: `obsidian_projections` metadata keyed by vault fingerprint (never the path) + lifecycle trigger; metadata-only deterministic notes under `<vault>/EIS/`, drift refusal, archive-not-delete, atomic writes; SQLite authoritative |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |

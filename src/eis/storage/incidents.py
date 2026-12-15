@@ -557,6 +557,19 @@ class IncidentStore:
         except sqlite3.IntegrityError:
             raise IncidentError("assessment_write_failed") from None
 
+    def get_assessment(self, assessment_id: str) -> ReuseAssessmentRecord:
+        if not isinstance(assessment_id, str) or not re.fullmatch(
+            r"rea_[0-9a-f]{32}", assessment_id
+        ):
+            raise IncidentError("assessment_not_found")
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM reuse_assessments WHERE id = ?", (assessment_id,)
+            ).fetchone()
+        if row is None:
+            raise IncidentError("assessment_not_found")
+        return _assessment_from_row(row)
+
     def list_assessments(
         self, incident_id: str, *, limit: int = 20
     ) -> tuple[ReuseAssessmentRecord, ...]:

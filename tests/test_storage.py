@@ -111,6 +111,7 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "incidents_fts",
             "incident_scores",
             "reuse_assessments",
+            "obsidian_projections",
             "task_plans",
             "task_plan_steps",
         } <= tables
@@ -156,9 +157,11 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "incident_scores_no_delete",
             "reuse_assessments_no_update",
             "reuse_assessments_no_delete",
+            "obsidian_projections_no_delete",
+            "obsidian_projections_lifecycle",
         } <= triggers
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version[0] == "0017_reuse_assessments"
+        assert version[0] == "0018_obsidian_projections"
         columns = {row[1] for row in connection.execute("PRAGMA table_info(task_plan_steps)")}
         assert {"arguments_json", "attempt_count"} <= columns
 

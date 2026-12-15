@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 seventh slice: one-way Obsidian projection)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read Memory §8, ADR-061–066, incident/profile/reuse contracts, and safe-access/project-root conventions (`stat_identity`/`is_junction`, resolved containment). Added migration `0018_obsidian_projections` only, `eis.core.obsidian` + `eis.storage.obsidian`, and CLI `eis obsidian preview|export|archive|list` (ADR-067). Vault must be explicitly configured (`--vault` or `EIS_OBSIDIAN_VAULT`); writes only beneath `<vault>/EIS/` (archive under `EIS/archive/`), with symlink/junction rejection at vault/EIS/archive/file levels, regular-file checks, resolved-parent containment, and deterministic basenames (`incident-<32hex>.md`, `assessment-<32hex>.md`). Notes are metadata-only summaries (state/project/signature/versions/error code/creator/timestamps/verification counts/latest ECS; assessment verdict/dimensions/hashes) with frontmatter `eis_generated: true`, `eis_id`, `eis_entity_kind`, `eis_content_hash` (body hash), `eis_version: obsidian-projection-v1`; private text, raw errors, solutions, queries, credentials, provider responses and absolute roots are omitted by construction. Selection is explicit only (≤100, no `--all`); bounds 16 KiB/note and 1 MiB total; atomic same-directory replace with temp cleanup. Drift: recorded-hash mismatch or unrecorded pre-existing files block export; recorded drift overwrites only with exact `--confirm <filename>`, unrecorded files never. User notes are never overwritten/deleted. Archiving moves the generated note to `EIS/archive/` (conflicts refuse) and marks the row archived; re-export reactivates. Projection state persists by vault fingerprint (never the path) with lifecycle-only hash/status updates and atomic content-free audit events; write-then-record ordering best-effort removes a just-written file if the state write fails, and broken chains roll back metadata. Preview writes nothing. No watcher/scheduler/network/PAM/API paths; SQLite stays authoritative.
+
+**Tests:** `tests/test_obsidian_projection.py` (14 tests) covers deterministic rendering/frontmatter hashes and idempotent re-export, preview-no-writes, `EIS/` confinement with user notes untouched, unrecorded-file and drift refusal plus per-file confirmation, symlink-target and symlinked-`EIS` escapes, directory-target blocking, archive + re-export reactivation with archive preservation, atomic-replace failure leaving no partial file/row, DB-failure cleanup of the just-written file, assessment export and selection bounds, missing-vault fail-closed, restart persistence + 0017→head migration, and CLI/file/audit privacy (sentinel and vault/root paths absent everywhere).
+
+**Verify (local):** focused `tests/test_obsidian_projection.py` → **14 passed**; full `pytest -q` → **576 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 146 files; `mypy src` → 83 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0018 + obsidian modules asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** milestone completion declaration + retrospective (owner decision); all seven roadmap slices are implemented. Project-map/ADR/readiness note kinds remain future work. **M3 is not declared complete by this slice.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 sixth slice: PAM adapter contract + null adapter)
 
 **Status:** implementation complete and locally verified; hosted result appended after push
