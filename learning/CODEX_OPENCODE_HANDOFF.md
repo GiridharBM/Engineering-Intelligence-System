@@ -1259,6 +1259,8 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (feature commit `f6c0fc6`):** run `49541332004` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0018 and vault safety paths), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
+**Hosted result (handoff commit `b97dba6`):** run `49542359569` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+
 ---
 
 ## 2026-11-27 — OpenCode (M3 sixth slice: PAM adapter contract + null adapter)
