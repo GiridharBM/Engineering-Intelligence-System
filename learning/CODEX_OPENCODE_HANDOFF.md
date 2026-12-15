@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 second slice: local FTS5 incident search)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-061, migration 0014, incident storage/normalization, migration conventions, and M3 privacy/security requirements; verified FTS5 availability empirically (local SQLite 3.53.1: external-content FTS5 with `unicode61 remove_diacritics 1` matches case/diacritic-insensitively, integrity-check and count consistency work; malformed MATCH raises OperationalError). Added migration `0015_incident_fts` only: external-content `incidents_fts` over exactly title/symptom/error/root-cause/solution normalized text, transactional `'rebuild'` backfill, and insert/update/delete sync triggers; without FTS5 the CREATE fails the migration fail-closed. Added bounded `eis knowledge search "<terms>" [--project ID] [--limit N]`: safe grammar `incident-search-v1` (1–16 literal terms of letters/digits/`_`/`-`, ≤64 chars/term, ≤512-char query, explicit quoted-phrase AND; operators/quotes/colons/asterisks/parens/caret/slash rejected content-freely), parameterized MATCH + project filter in SQL, 5-second progress-handler deadline (`search_timeout`), limit 1–100, deterministic ordering (rank, created_at DESC, id DESC). Unscoped search is the documented local cross-project mode; scoped search never crosses scope (unknown IDs match nothing, malformed IDs rejected). Results expose only ID/state/project/signature hash/timestamp/rank; text stays behind `incident show --text`. Search appends no audit event and persists/logs no query; missing index → `incident_index_unavailable`, corrupt integrity-check → `verify_index()=False`. Incident immutability/verification semantics unchanged (update trigger re-syncs identical text on the permitted transition; no-delete makes the delete sync inert). FTS shadow tables carry the same private-text sensitivity in backups; no secret detection claimed. No ECS/RRF/reuse/PAM/Obsidian/provider work.
+
+**Tests:** `tests/test_incident_search.py` (9 tests) covers 0014→head backfill of a pre-existing row, per-field matching (all five text fields), Unicode/case/diacritic matching, grammar rejection fixtures (operators, quotes, malformed, oversized — sentinel never echoed), project scoping with no cross-scope leakage + documented unscoped mode, deterministic tie-breaking and limit bounds, insert/verification sync after restart with index/incident count equality, deadline-expired bounded error code, missing-index fail-closed, and CLI metadata-only output with audit-count unchanged and no sentinel/query in payloads.
+
+**Verify (local):** focused `tests/test_incident_search.py` → **9 passed**; full `pytest -q` → **524 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 132 files; `mypy src` → 74 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0015 asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** ECS scoring, RRF/applicability retrieval + reuse assessment, PAM adapter, Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 first slice: incident knowledge foundation)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

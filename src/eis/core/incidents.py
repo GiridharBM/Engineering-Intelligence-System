@@ -107,6 +107,60 @@ class VerificationRecord:
     created_at_ms: int
 
 
+@dataclass(frozen=True)
+class IncidentSearchHit:
+    record: IncidentRecord
+    rank: float
+
+
+MAX_SEARCH_CHARS = 512
+MAX_SEARCH_TERMS = 16
+MAX_SEARCH_TERM_CHARS = 64
+SEARCH_TIMEOUT_SECONDS = 5.0
+_SEARCH_OPERATOR_WORDS = frozenset({"and", "or", "not", "near"})
+
+
+def build_fts_query(raw_query: str) -> str:
+    """Translate untrusted search text into a safe FTS5 MATCH expression.
+
+    Grammar (incident-search-v1): 1-16 whitespace-separated literal terms of
+    letters/digits/`_`/`-` (each ≤64 chars, query ≤512 chars), combined with
+    explicit AND of double-quoted phrases. FTS operators, quotes, colons,
+    asterisks, parentheses and column filters are rejected, never passed
+    through. Matching is unicode61 tokenization (case-insensitive,
+    diacritic-insensitive).
+    """
+    if not isinstance(raw_query, str) or len(raw_query) > MAX_SEARCH_CHARS or not raw_query.strip():
+        raise IncidentError("invalid_search_query")
+    terms = raw_query.split()
+    if len(terms) > MAX_SEARCH_TERMS:
+        raise IncidentError("invalid_search_query")
+    for term in terms:
+        if len(term) > MAX_SEARCH_TERM_CHARS or term.casefold() in _SEARCH_OPERATOR_WORDS:
+            raise IncidentError("invalid_search_query")
+        if any(not (character.isalnum() or character in "_-") for character in term):
+            raise IncidentError("invalid_search_query")
+    return " AND ".join(f'"{term}"' for term in terms)
+
+
+def search_incident_knowledge(
+    store: IncidentStoreProtocol,
+    query: str,
+    *,
+    project_id: str | None = None,
+    limit: int = 20,
+) -> tuple[IncidentSearchHit, ...]:
+    """Bounded local search; project scope is a filter, never a path lookup."""
+    fts_query = build_fts_query(query)
+    scope: str | None = None
+    if project_id is not None:
+        try:
+            scope = validate_project_id(project_id)
+        except ProjectScanError:
+            raise IncidentError("invalid_project_id") from None
+    return store.search_incidents(fts_query, project_id=scope, limit=limit)
+
+
 class IncidentStoreProtocol(Protocol):
     def add_incident(self, draft: IncidentDraft, *, actor: str = "user") -> IncidentRecord: ...
 
@@ -121,6 +175,12 @@ class IncidentStoreProtocol(Protocol):
     ) -> tuple[IncidentRecord, ...]: ...
 
     def list_verifications(self, incident_id: str) -> tuple[VerificationRecord, ...]: ...
+
+    def search_incidents(
+        self, fts_query: str, *, project_id: str | None = None, limit: int = 20
+    ) -> tuple[IncidentSearchHit, ...]: ...
+
+    def verify_index(self) -> bool: ...
 
 
 def normalize_incident_text(value: str, *, max_chars: int) -> str:

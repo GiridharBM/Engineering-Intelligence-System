@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import time
@@ -13,9 +14,11 @@ from typing import cast
 from eis.core.incidents import (
     INCIDENT_NORM_VERSION,
     INCIDENT_SIGNATURE_VERSION,
+    SEARCH_TIMEOUT_SECONDS,
     IncidentDraft,
     IncidentError,
     IncidentRecord,
+    IncidentSearchHit,
     IncidentState,
     VerificationDraft,
     VerificationMethod,
@@ -234,6 +237,69 @@ class IncidentStore:
                 (incident_id,),
             ).fetchall()
         return tuple(_verification_from_row(row) for row in rows)
+
+    def search_incidents(
+        self, fts_query: str, *, project_id: str | None = None, limit: int = 20
+    ) -> tuple[IncidentSearchHit, ...]:
+        """Bounded FTS5 search over local incident text; never audits the query."""
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
+
+        def progress() -> int:
+            return 1 if time.monotonic() > deadline else 0
+
+        try:
+            with self._database.session() as connection:
+                connection.set_progress_handler(progress, 1000)
+                if project_id is None:
+                    rows = connection.execute(
+                        """
+                        SELECT i.*, f.rank AS search_rank
+                        FROM incidents i
+                        JOIN incidents_fts f ON f.rowid = i.rowid
+                        WHERE incidents_fts MATCH ?
+                        ORDER BY f.rank, i.created_at DESC, i.id DESC
+                        LIMIT ?
+                        """,
+                        (fts_query, limit),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        """
+                        SELECT i.*, f.rank AS search_rank
+                        FROM incidents i
+                        JOIN incidents_fts f ON f.rowid = i.rowid
+                        WHERE incidents_fts MATCH ? AND i.project_id = ?
+                        ORDER BY f.rank, i.created_at DESC, i.id DESC
+                        LIMIT ?
+                        """,
+                        (fts_query, project_id, limit),
+                    ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "interrupted" in str(exc):
+                raise IncidentError("search_timeout") from None
+            raise IncidentError("incident_index_unavailable") from None
+        except sqlite3.DatabaseError:
+            raise IncidentError("incident_index_unavailable") from None
+        hits: list[IncidentSearchHit] = []
+        for row in rows:
+            rank = float(row["search_rank"])
+            if not math.isfinite(rank):
+                rank = 0.0
+            hits.append(IncidentSearchHit(record=_incident_from_row(row), rank=rank))
+        return tuple(hits)
+
+    def verify_index(self) -> bool:
+        """Run the FTS5 integrity check; False when missing/corrupt/unavailable."""
+        try:
+            with self._database.session() as connection:
+                connection.execute(
+                    "INSERT INTO incidents_fts(incidents_fts) VALUES('integrity-check')"
+                )
+        except sqlite3.DatabaseError:
+            return False
+        return True
 
 
 def _validate_actor(actor: str) -> None:

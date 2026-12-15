@@ -48,6 +48,7 @@ from eis.core.incidents import (
     IncidentRecord,
     create_incident,
     record_incident_verification,
+    search_incident_knowledge,
 )
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
@@ -1192,6 +1193,30 @@ def knowledge_incident_verify(
         typer.echo("knowledge_error: audit_integrity_failure", err=True)
         raise typer.Exit(1) from None
     _echo_incident(record, include_text=False)
+
+
+@knowledge_app.command("search")
+def knowledge_search(
+    query: str = typer.Argument(..., help="Quoted local search text; never stored or audited."),
+    project: str | None = typer.Option(None, help="Restrict to one registered project ID."),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """Search local incident text; prints safe metadata and rank only."""
+    try:
+        hits = search_incident_knowledge(_incident_store(), query, project_id=project, limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for hit in hits:
+        record = hit.record
+        typer.echo(
+            f"incident_id={record.incident_id} state={record.state} "
+            f"project_id={record.project_id or 'none'} "
+            f"signature_hash={record.signature_hash} "
+            f"created_at_ms={record.created_at_ms} rank={hit.rank:.6f}"
+        )
+    if not hits:
+        typer.echo("results=0")
 
 
 @task_app.command("submit")
