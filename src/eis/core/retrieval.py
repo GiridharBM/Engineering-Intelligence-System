@@ -40,6 +40,7 @@ from eis.core.incidents import (
     VerificationRecord,
     build_fts_query,
 )
+from eis.core.pam import PamAdapter
 from eis.core.project_scans import (
     ProjectScanError,
     ScanProfile,
@@ -57,7 +58,20 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAJOR_RE = re.compile(r"^(\d+)")
 
-CandidateSource = Literal["fts", "signature", "structured"]
+CandidateSource = Literal["fts", "signature", "structured", "pam"]
+
+
+@dataclass(frozen=True)
+class PamRemoteHit:
+    """Unmapped remote candidate: untrusted, labelled, metadata only."""
+
+    document_id: str
+    kind: str
+    score: float
+    source: Literal["pam_semantic_only"] = "pam_semantic_only"
+    trust: Literal["untrusted"] = "untrusted"
+
+
 ExclusionCode = Literal["applicability_unknown", "applicability_mismatch"]
 
 
@@ -127,9 +141,14 @@ class RetrievalResult:
     target_source: str
     target_context_hash: str
     pool_size: int
+    pam_only: tuple[PamRemoteHit, ...] = ()
+    pam_notice: str | None = None
+    pam_scope_excluded: int = 0
 
 
 class RetrievalStore(Protocol):
+    def get_incident(self, incident_id: str) -> IncidentRecord: ...
+
     def search_incidents(
         self, fts_query: str, *, project_id: str | None = None, limit: int = 20
     ) -> tuple[object, ...]: ...
@@ -295,6 +314,8 @@ def retrieve_incidents(
     allow_analogous: bool = False,
     require_exact: bool = False,
     calculated_at_ms: int | None = None,
+    pam_adapter: PamAdapter | None = None,
+    pam_data_class: str = "C2",
 ) -> RetrievalResult:
     """Run the bounded local retrieval pipeline; performs no writes."""
     _validate_pool(pool_size)
@@ -337,12 +358,54 @@ def retrieve_incidents(
         and (since_ms is None or record.created_at_ms >= since_ms)
     ][:pool_size]
 
+    # Optional PAM candidates (untrusted; mapped only to local incidents).
+    pam_records: list[IncidentRecord] = []
+    pam_only: list[PamRemoteHit] = []
+    pam_notice: str | None = None
+    pam_scope_excluded = 0
+    if pam_adapter is not None:
+        outcome = pam_adapter.search(
+            query,
+            project_ids=(scope,) if scope is not None else (),
+            top_k=pool_size,
+            data_class=pam_data_class,
+        )
+        if outcome.status != "ok":
+            pam_notice = outcome.notice or "service_error"
+        else:
+            for candidate in outcome.candidates:
+                if candidate.incident_id is None:
+                    pam_only.append(
+                        PamRemoteHit(
+                            document_id=candidate.document_id,
+                            kind=candidate.kind,
+                            score=candidate.score,
+                        )
+                    )
+                    continue
+                try:
+                    record = store.get_incident(candidate.incident_id)
+                except IncidentError:
+                    pam_only.append(
+                        PamRemoteHit(
+                            document_id=candidate.document_id,
+                            kind=candidate.kind,
+                            score=candidate.score,
+                        )
+                    )
+                    continue
+                if scope is not None and record.project_id != scope:
+                    pam_scope_excluded += 1
+                    continue
+                pam_records.append(record)
+
     # Reciprocal Rank Fusion with deduplication by incident ID.
     merged: dict[str, tuple[IncidentRecord, dict[CandidateSource, int]]] = {}
     for source, records in (
         ("fts", fts_records),
         ("signature", signature_records),
         ("structured", structured_records),
+        ("pam", pam_records),
     ):
         seen_in_source: set[str] = set()
         rank = 0
@@ -399,6 +462,7 @@ def retrieve_incidents(
         excluded_counts=excluded,
         candidate_counts={
             "fts": len(fts_records),
+            "pam": len({r.incident_id for r in pam_records}),
             "signature": len({r.incident_id for r in signature_records}),
             "structured": len(structured_records),
             "merged": len(merged),
@@ -406,6 +470,9 @@ def retrieve_incidents(
         target_source=target.source,
         target_context_hash=context_hash,
         pool_size=pool_size,
+        pam_only=tuple(pam_only),
+        pam_notice=pam_notice,
+        pam_scope_excluded=pam_scope_excluded,
     )
 
 

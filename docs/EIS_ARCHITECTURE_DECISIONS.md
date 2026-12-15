@@ -76,6 +76,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-063 | Persisted deterministic ECS scores from recorded facts only | Accepted |
 | ADR-064 | Local lexical/structured retrieval: RRF fusion, ECS rerank, counted applicability exclusions | Accepted |
 | ADR-065 | Evidence-backed reuse assessment: persisted, hypothesis-only, fail-closed on unusable profiles | Accepted |
+| ADR-066 | Optional PAM adapter: EIS-defined contract, null default, consent-gated HTTP | Accepted |
 
 ---
 
@@ -932,6 +933,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - CLI `eis knowledge incident assess|assessments` is summary-first: verdict, counts, profile IDs, per-dimension outcomes and evidence-linked differences (tokens/names/versions from profiles), never incident or solution text (text stays behind the existing `incident show --text` path).
 
 **Consequences.** Assessments stored today are reproducible explanations of exactly which profile evidence differed, and cannot overclaim beyond it. Direct stack/precondition dimensions await incident stack fields or evidence records in later slices. M3 is not complete: PAM and Obsidian remain.
+
+---
+
+## ADR-066 — Optional PAM adapter: EIS-defined contract, null default, consent-gated HTTP
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Memory §7 defines an EIS-owned PAM contract (`GET /v1/health`, `GET /v1/capabilities`, `POST /v1/search` with `{query, filters{project_ids,kinds}, top_k, index_version?}` → `{index_version, results[{document_id, score, snippet, metadata.kind}], truncated}`), requires a null default, 3 s timeout with one connect retry, a 5-failure/60 s circuit breaker, explicit version negotiation, and local fallback on failure. PAM is independent (ADR-012); no compatibility with any unspecified third-party service is claimed or implied — the contract implemented here is exactly the §7 shape.
+
+**Decision.**
+- Typed `PamAdapter` protocol (`health`, `search`) in `eis.core.pam`. `NullPAMAdapter` is the default everywhere: it returns no candidates with notice `disabled`, so local FTS/RRF retrieval is byte-identical when PAM is absent.
+- `HttpPAMAdapter` implements only the §7 contract over injected `httpx` transport (sync client, redirects off): 3 s timeout, one retry on connect errors only, 256 KiB streaming response cap,≤100-result cap and requested-top-k cap, strict response schema validation (exact keys, finite 0–1 scores, ≤500-char snippets discarded at the boundary, kind allowlist, `pam:` document IDs), and a circuit breaker opening for 60 s after 5 consecutive failures. Snippets and response bodies are never stored, returned, logged or audited.
+- Configuration is explicit env (`EIS_PAM_BASE_URL`, optional `EIS_PAM_TOKEN`): URLs with credentials, query or fragment are rejected. Status reporting (`eis knowledge pam status`, `pam_status`) reveals only configured/not-configured and consent state — never URL or token. An `api_version` other than 1 disables the adapter (`unsupported_version`); version is negotiated via health/capabilities probes.
+- Consent/classification gate runs before any transport: the injected authorize callable must approve the data class (queries default to C2; C3 is always refused). CLI wiring uses the existing `ConsentGate` with durable `ConsentStore` lookup for provider `pam` (grantable via `eis consent grant --provider pam`); without active C2 consent retrieval continues locally with notice `consent_required` and zero transport calls.
+- Retrieval integration is opt-in (`eis knowledge retrieve --pam`): mapped `pam:<incident_id>` candidates join RRF as the `pam` source after local scope re-checks (cross-scope mappings counted `pam_scope_excluded`); unmappable/unknown documents are returned separately as `pam_semantic_only`/`untrusted` remote hits with metadata only. Any failure (outage, invalid response, consent, circuit open) falls back to unchanged local ordering with a safe notice code. Remote results can never mutate incidents, scores, verifications, assessments or audit state.
+- No migration, no API routes, no Obsidian, no provider/model calls in this slice. The `pam_document_id <-> eis_entity_id` store suggested in §7 is not built (mapping convention `pam:<incident_id>` only); unmapped documents stays remote-only.
+
+**Consequences.** Semantic candidates can augment local retrieval when a conforming PAM service and explicit consent exist, while the default and failure paths are provably identical to lexical-only retrieval. The consent scope label in the durable store remains `model_provider` (rows keyed by provider `pam`); a dedicated PAM consent scope is future cleanup if needed. M3 is not complete: Obsidian remains.
 
 ---
 
