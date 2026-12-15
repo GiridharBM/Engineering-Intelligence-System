@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from eis.core.project_roots import ProjectRootRepository
+from eis.core.project_roots import ProjectRootRecord, ProjectRootRepository
 from eis.core.repo_detector import (
     DETECTOR_VERSION,
     DetectionConfig,
@@ -27,17 +27,24 @@ from eis.core.repo_detector import (
 )
 from eis.core.repo_manifests import (
     PARSER_VERSION,
+    ManifestDependency,
+    ManifestFormat,
+    ManifestIssue,
     ManifestParserConfig,
     ManifestParseResult,
+    ParsedManifest,
     parse_walk_manifests,
+    supported_manifest_format,
 )
 from eis.core.repo_walker import (
     WALKER_VERSION,
     WalkConfig,
     WalkError,
+    WalkFile,
     WalkResult,
     walk_project,
 )
+from eis.core.safe_access import SafeAccessError, read_file
 from eis.policy import PolicyInputError, Resource
 
 MAX_LABELS = 20
@@ -129,11 +136,22 @@ class SnapshotDraft:
 
 
 @dataclass(frozen=True)
+class IncrementalScanInfo:
+    mode: Literal["incremental", "full_fallback"]
+    baseline_scan_id: str | None
+    baseline_summary_hash: str | None
+    fallback_reason: str | None
+    reused_manifests: int
+    reparsed_manifests: int
+
+
+@dataclass(frozen=True)
 class CreatedProjectScan:
     snapshot: ScanSnapshot
     walk_result: WalkResult
     detection_result: DetectionResult
     manifest_result: ManifestParseResult
+    incremental: IncrementalScanInfo | None = None
 
 
 @dataclass(frozen=True)
@@ -310,18 +328,13 @@ def is_hash(value: object) -> bool:
     return isinstance(value, str) and bool(_HASH_RE.fullmatch(value))
 
 
-def create_project_scan_snapshot(
-    repository: ProjectRootRepository,
+def _resolve_scan_config(
     scan_store: ProjectScanSnapshotStore,
     project_id: str,
-    *,
-    walk_config: WalkConfig | None = None,
-    detection_config: DetectionConfig | None = None,
-    parser_config: ManifestParserConfig | None = None,
-    actor: str = "user",
-) -> CreatedProjectScan:
-    """Run one explicit scan and persist its content-free snapshot."""
-    project_id = validate_project_id(project_id)
+    walk_config: WalkConfig | None,
+    detection_config: DetectionConfig | None,
+    parser_config: ManifestParserConfig | None,
+) -> tuple[WalkConfig, DetectionConfig, ManifestParserConfig, str]:
     settings = scan_store.get_settings(project_id)
     requested = walk_config or WalkConfig()
     effective_patterns = validate_exclusions((*settings.exclusions, *requested.exclude_patterns))
@@ -333,14 +346,6 @@ def create_project_scan_snapshot(
     )
     detection = detection_config or DetectionConfig()
     parser = parser_config or ManifestParserConfig()
-    started_at_ms = _now_ms()
-    walk_result = walk_project(repository, project_id, effective_walk)
-    record = repository.get(project_id)
-    if record is None:
-        raise WalkError("project_unavailable")
-    detection_result = detect_from_walk_result(walk_result, detection)
-    manifest_result = parse_walk_manifests(record, walk_result, parser)
-    completed_at_ms = max(started_at_ms, _now_ms())
     config_value: dict[str, object] = {
         "detector": {
             "max_detections": detection.max_detections,
@@ -363,6 +368,16 @@ def create_project_scan_snapshot(
             "max_total_bytes": effective_walk.max_total_bytes,
         },
     }
+    config_hash = hashlib.sha256(canonical_json_bytes(config_value)).hexdigest()
+    return effective_walk, detection, parser, config_hash
+
+
+def _build_snapshot_summary(
+    walk_result: WalkResult,
+    detection_result: DetectionResult,
+    manifest_result: ManifestParseResult,
+    incremental_block: dict[str, object] | None = None,
+) -> dict[str, object]:
     summary: dict[str, object] = {
         "case_collision_groups": len(walk_result.case_collisions),
         "detections": [
@@ -414,6 +429,26 @@ def create_project_scan_snapshot(
         },
         "unknown_files": detection_result.unknown_files,
     }
+    if incremental_block is not None:
+        summary["incremental"] = incremental_block
+    return summary
+
+
+def _persist_scan(
+    scan_store: ProjectScanSnapshotStore,
+    *,
+    project_id: str,
+    record: ProjectRootRecord,
+    started_at_ms: int,
+    completed_at_ms: int,
+    config_hash: str,
+    summary: dict[str, object],
+    walk_result: WalkResult,
+    detection_result: DetectionResult,
+    manifest_result: ManifestParseResult,
+    actor: str,
+    incremental: IncrementalScanInfo | None = None,
+) -> CreatedProjectScan:
     if len(canonical_json_bytes(summary)) > MAX_SNAPSHOT_SUMMARY_BYTES:
         raise ProjectScanError("snapshot_summary_too_large")
     draft = SnapshotDraft(
@@ -425,7 +460,7 @@ def create_project_scan_snapshot(
         walker_version=WALKER_VERSION,
         detector_version=DETECTOR_VERSION,
         parser_version=PARSER_VERSION,
-        config_hash=hashlib.sha256(canonical_json_bytes(config_value)).hexdigest(),
+        config_hash=config_hash,
         summary=summary,
         truncated=bool(
             walk_result.truncated or detection_result.truncated or manifest_result.truncated
@@ -442,6 +477,375 @@ def create_project_scan_snapshot(
         walk_result=walk_result,
         detection_result=detection_result,
         manifest_result=manifest_result,
+        incremental=incremental,
+    )
+
+
+def create_project_scan_snapshot(
+    repository: ProjectRootRepository,
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    *,
+    walk_config: WalkConfig | None = None,
+    detection_config: DetectionConfig | None = None,
+    parser_config: ManifestParserConfig | None = None,
+    actor: str = "user",
+) -> CreatedProjectScan:
+    """Run one explicit scan and persist its content-free snapshot."""
+    project_id = validate_project_id(project_id)
+    effective_walk, detection, parser, config_hash = _resolve_scan_config(
+        scan_store, project_id, walk_config, detection_config, parser_config
+    )
+    started_at_ms = _now_ms()
+    walk_result = walk_project(repository, project_id, effective_walk)
+    record = repository.get(project_id)
+    if record is None:
+        raise WalkError("project_unavailable")
+    detection_result = detect_from_walk_result(walk_result, detection)
+    manifest_result = parse_walk_manifests(record, walk_result, parser)
+    summary = _build_snapshot_summary(walk_result, detection_result, manifest_result)
+    return _persist_scan(
+        scan_store,
+        project_id=project_id,
+        record=record,
+        started_at_ms=started_at_ms,
+        completed_at_ms=max(started_at_ms, _now_ms()),
+        config_hash=config_hash,
+        summary=summary,
+        walk_result=walk_result,
+        detection_result=detection_result,
+        manifest_result=manifest_result,
+        actor=actor,
+    )
+
+
+def create_project_incremental_scan_snapshot(
+    repository: ProjectRootRepository,
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    *,
+    walk_config: WalkConfig | None = None,
+    detection_config: DetectionConfig | None = None,
+    parser_config: ManifestParserConfig | None = None,
+    baseline_scan_id: str | None = None,
+    actor: str = "user",
+) -> CreatedProjectScan:
+    """Explicit incremental rescan bound to a verified baseline snapshot.
+
+    A fresh bounded walk always runs (no timestamps are trusted), so additions,
+    removals, renames, size changes and case collisions are ground truth from
+    the walker. Every admitted allowlisted manifest candidate is read through
+    ``safe_access`` and hashed; its baseline parse is reused only on an exact
+    content-hash match with identical configuration and component versions,
+    and everything else is reparsed. Any uncertainty falls back to the exact
+    full-scan path, so the resulting summary (excluding the ``incremental``
+    block) equals a clean full rescan for the same root and configuration.
+    """
+    project_id = validate_project_id(project_id)
+    effective_walk, detection, parser, config_hash = _resolve_scan_config(
+        scan_store, project_id, walk_config, detection_config, parser_config
+    )
+    started_at_ms = _now_ms()
+    walk_result = walk_project(repository, project_id, effective_walk)
+    record = repository.get(project_id)
+    if record is None:
+        raise WalkError("project_unavailable")
+    detection_result = detect_from_walk_result(walk_result, detection)
+
+    baseline, fallback_reason, baseline_manifests = _resolve_baseline(
+        scan_store,
+        project_id,
+        baseline_scan_id,
+        record=record,
+        config_hash=config_hash,
+        actor=actor,
+    )
+    candidates = [
+        (item.path, item.size, fmt)
+        for item in walk_result.files
+        if (fmt := supported_manifest_format(item.path)) is not None
+    ]
+    candidates.sort(key=lambda item: (item[0].casefold(), item[0]))
+
+    manifest_result: ManifestParseResult | None = None
+    info: IncrementalScanInfo | None = None
+    if fallback_reason is None and baseline is not None and baseline_manifests is not None:
+        total_candidate_bytes = sum(size for _path, size, _fmt in candidates)
+        if len(candidates) > parser.max_files or total_candidate_bytes > parser.max_total_bytes:
+            fallback_reason = "parser_limits"
+        else:
+            manifest_result, info = _merge_incremental_manifests(
+                record=record,
+                walk_result=walk_result,
+                candidates=candidates,
+                baseline=baseline,
+                baseline_manifests=baseline_manifests,
+                parser=parser,
+            )
+            if manifest_result is None:  # file changed during hash reads
+                fallback_reason = "scan_changed_during_read"
+                info = None
+    if manifest_result is None:
+        manifest_result = parse_walk_manifests(record, walk_result, parser)
+        info = IncrementalScanInfo(
+            mode="full_fallback",
+            baseline_scan_id=baseline.scan_id if baseline is not None else None,
+            baseline_summary_hash=baseline.summary_hash if baseline is not None else None,
+            fallback_reason=fallback_reason or "baseline_invalid",
+            reused_manifests=0,
+            reparsed_manifests=len(candidates),
+        )
+    assert info is not None
+    incremental_block: dict[str, object] = {
+        "baseline_file_count": _baseline_file_count(baseline.summary) if baseline else None,
+        "baseline_scan_id": info.baseline_scan_id,
+        "baseline_summary_hash": info.baseline_summary_hash,
+        "fallback_reason": info.fallback_reason,
+        "file_count": walk_result.file_count,
+        "mode": info.mode,
+        "reparsed_manifests": info.reparsed_manifests,
+        "reused_manifests": info.reused_manifests,
+    }
+    summary = _build_snapshot_summary(
+        walk_result, detection_result, manifest_result, incremental_block
+    )
+    return _persist_scan(
+        scan_store,
+        project_id=project_id,
+        record=record,
+        started_at_ms=started_at_ms,
+        completed_at_ms=max(started_at_ms, _now_ms()),
+        config_hash=config_hash,
+        summary=summary,
+        walk_result=walk_result,
+        detection_result=detection_result,
+        manifest_result=manifest_result,
+        actor=actor,
+        incremental=info,
+    )
+
+
+def _resolve_baseline(
+    scan_store: ProjectScanSnapshotStore,
+    project_id: str,
+    baseline_scan_id: str | None,
+    *,
+    record: ProjectRootRecord,
+    config_hash: str,
+    actor: str,
+) -> tuple[ScanSnapshot | None, str | None, dict[str, ParsedManifest] | None]:
+    baseline: ScanSnapshot
+    try:
+        baseline = (
+            scan_store.get_snapshot(baseline_scan_id, actor=actor)
+            if baseline_scan_id is not None
+            else scan_store.get_current_snapshot(project_id, actor=actor)
+        )
+    except ProjectScanError:
+        reason = "baseline_unavailable" if baseline_scan_id else "no_current_baseline"
+        return None, reason, None
+    if baseline.project_id != project_id:
+        return baseline, "baseline_invalid", None
+    if baseline.status == "stale":
+        return baseline, "baseline_stale", None
+    if baseline.status != "current":
+        return baseline, "baseline_not_current", None
+    if (
+        baseline.walker_version != WALKER_VERSION
+        or baseline.detector_version != DETECTOR_VERSION
+        or baseline.parser_version != PARSER_VERSION
+    ):
+        return baseline, "version_changed", None
+    if (
+        baseline.root_sha256 != sha256_hex(record.root_path)
+        or baseline.root_identity != record.root_identity
+    ):
+        return baseline, "root_changed", None
+    if baseline.config_hash != config_hash:
+        return baseline, "configuration_changed", None
+    if hashlib.sha256(canonical_json_bytes(baseline.summary)).hexdigest() != baseline.summary_hash:
+        return baseline, "baseline_invalid", None
+    if baseline.truncated or _summary_truncated(baseline.summary):
+        return baseline, "baseline_truncated", None
+    manifests = _baseline_manifests(baseline.summary)
+    if manifests is None:
+        return baseline, "baseline_invalid", None
+    return baseline, None, manifests
+
+
+def _summary_truncated(summary: dict[str, object]) -> bool:
+    scan = summary.get("scan")
+    if isinstance(scan, dict) and scan.get("truncated") is True:
+        return True
+    if summary.get("parser_truncated") is True:
+        return True
+    detections = summary.get("detections")
+    return bool(
+        isinstance(detections, list)
+        and any(isinstance(item, dict) and item.get("truncated") is True for item in detections)
+    )
+
+
+def _baseline_file_count(summary: dict[str, object]) -> int | None:
+    scan = summary.get("scan")
+    if isinstance(scan, dict):
+        value = scan.get("file_count")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
+
+
+def _baseline_manifests(summary: dict[str, object]) -> dict[str, ParsedManifest] | None:
+    raw = summary.get("manifests")
+    if not isinstance(raw, list):
+        return None
+    result: dict[str, ParsedManifest] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            return None
+        path = entry.get("path")
+        fmt = entry.get("format")
+        content_hash = entry.get("content_sha256")
+        declared = entry.get("declared_version")
+        fields = entry.get("fields")
+        dependencies = entry.get("dependencies")
+        dependency_count = entry.get("dependency_count")
+        dep_truncated = entry.get("dependencies_truncated")
+        if (
+            not isinstance(path, str)
+            or not _safe_relative_path(path)
+            or path in result
+            or supported_manifest_format(path) is None
+            or fmt != supported_manifest_format(path)
+            or not is_hash(content_hash)
+            or (declared is not None and (not isinstance(declared, str) or len(declared) > 64))
+            or not isinstance(fields, list)
+            or any(not isinstance(field, str) or len(field) > 64 for field in fields)
+            or not isinstance(dependencies, list)
+            or not isinstance(dependency_count, int)
+            or isinstance(dependency_count, bool)
+            or dependency_count < len(dependencies)
+            or not isinstance(dep_truncated, bool)
+        ):
+            return None
+        parsed_deps: list[ManifestDependency] = []
+        for dependency in dependencies:
+            if not isinstance(dependency, dict):
+                return None
+            name = dependency.get("name")
+            version = dependency.get("version")
+            kind = dependency.get("kind")
+            if (
+                not isinstance(name, str)
+                or not name
+                or len(name) > 128
+                or any(character in name for character in "\x00\r\n")
+                or (version is not None and (not isinstance(version, str) or len(version) > 64))
+                or kind not in {"runtime", "development", "build", "optional", "lock"}
+            ):
+                return None
+            parsed_deps.append(
+                ManifestDependency(
+                    name=name,
+                    version=version,
+                    kind=kind,
+                )
+            )
+        result[path] = ParsedManifest(
+            format=fmt,  # type: ignore[arg-type]
+            parser_version=PARSER_VERSION,
+            path=path,
+            content_sha256=content_hash,  # type: ignore[arg-type]
+            declared_version=declared,
+            fields=tuple(fields),
+            dependencies=tuple(parsed_deps),
+            dependency_count=dependency_count,
+            dependencies_truncated=dep_truncated,
+        )
+    return result
+
+
+def _merge_incremental_manifests(
+    *,
+    record: ProjectRootRecord,
+    walk_result: WalkResult,
+    candidates: list[tuple[str, int, ManifestFormat]],
+    baseline: ScanSnapshot,
+    baseline_manifests: dict[str, ParsedManifest],
+    parser: ManifestParserConfig,
+) -> tuple[ManifestParseResult | None, IncrementalScanInfo | None]:
+    """Hash-verify candidates; reuse exact matches, reparse the rest.
+
+    Returns ``(None, None)`` if a file changed size during the hash reads, in
+    which case the caller falls back to a full parse.
+    """
+    reused: list[ParsedManifest] = []
+    reparse_files: list[WalkFile] = []
+    issues: list[ManifestIssue] = []
+    for path, size, fmt in candidates:
+        if size > parser.max_bytes_per_file:
+            issues.append(ManifestIssue(path, "manifest_too_large"))
+            continue
+        try:
+            data = read_file(record, path, parser.max_bytes_per_file)
+        except SafeAccessError as exc:
+            if exc.code in {"project_unavailable", "project_root_replaced"}:
+                raise WalkError(exc.code) from None
+            issues.append(ManifestIssue(path, "manifest_read_failed"))
+            continue
+        if len(data) != size:
+            return None, None
+        baseline_entry = baseline_manifests.get(path)
+        if (
+            baseline_entry is not None
+            and baseline_entry.format == fmt
+            and baseline_entry.content_sha256 == hashlib.sha256(data).hexdigest()
+        ):
+            reused.append(baseline_entry)
+        else:
+            reparse_files.append(WalkFile(path=path, size=size))
+    manifests = list(reused)
+    subset_truncated = False
+    subset_limit_reason = None
+    if reparse_files:
+        subset_walk = WalkResult(
+            project_id=walk_result.project_id,
+            files=tuple(reparse_files),
+            directories=walk_result.directories,
+            total_bytes=sum(item.size for item in reparse_files),
+            excluded=walk_result.excluded,
+            truncated=False,
+            limit_reason=None,
+            case_collisions=walk_result.case_collisions,
+        )
+        subset = parse_walk_manifests(record, subset_walk, parser)
+        manifests.extend(subset.manifests)
+        issues.extend(subset.issues)
+        subset_truncated = subset.truncated
+        subset_limit_reason = subset.limit_reason
+    manifests.sort(key=lambda item: (item.path.casefold(), item.path))
+    issues.sort(key=lambda item: (item.path.casefold(), item.path))
+    dep_truncated = any(item.dependencies_truncated for item in manifests)
+    truncated = subset_truncated or dep_truncated
+    limit_reason = subset_limit_reason or ("dependencies" if dep_truncated else None)
+    result = ManifestParseResult(
+        project_id=walk_result.project_id,
+        parser_version=PARSER_VERSION,
+        manifests=tuple(manifests),
+        issues=tuple(issues),
+        scan_truncated=walk_result.truncated,
+        scan_limit_reason=walk_result.limit_reason,
+        truncated=truncated,
+        limit_reason=limit_reason,
+        case_collisions=walk_result.case_collisions,
+    )
+    return result, IncrementalScanInfo(
+        mode="incremental",
+        baseline_scan_id=baseline.scan_id,
+        baseline_summary_hash=baseline.summary_hash,
+        fallback_reason=None,
+        reused_manifests=len(reused),
+        reparsed_manifests=len(reparse_files),
     )
 
 

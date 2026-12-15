@@ -49,6 +49,7 @@ from eis.core.project_scans import (
     PROFILE_VERSION,
     ProjectScanError,
     ScanProfile,
+    create_project_incremental_scan_snapshot,
     create_project_scan_snapshot,
     derive_project_profile,
 )
@@ -737,21 +738,45 @@ def project_scan(
         "--exclude",
         help="Name or POSIX relative-path glob to exclude; repeatable.",
     ),
+    incremental: bool = typer.Option(
+        False,
+        "--incremental",
+        help=(
+            "Rescan incrementally against the current snapshot; "
+            "falls back to a full scan when uncertain."
+        ),
+    ),
+    baseline_scan_id: str | None = typer.Option(
+        None,
+        "--baseline-scan-id",
+        help="Baseline snapshot for --incremental; defaults to the current snapshot.",
+    ),
 ) -> None:
     """Run and persist one bounded metadata scan of a registered root."""
     try:
-        created = create_project_scan_snapshot(
-            _project_store(),
-            _scan_store(),
-            project_id,
-            walk_config=WalkConfig(
-                max_files=max_files,
-                max_depth=max_depth,
-                max_total_bytes=max_bytes,
-                exclude_patterns=tuple(exclude),
-            ),
-            actor="user",
+        scan_config = WalkConfig(
+            max_files=max_files,
+            max_depth=max_depth,
+            max_total_bytes=max_bytes,
+            exclude_patterns=tuple(exclude),
         )
+        if incremental or baseline_scan_id is not None:
+            created = create_project_incremental_scan_snapshot(
+                _project_store(),
+                _scan_store(),
+                project_id,
+                walk_config=scan_config,
+                baseline_scan_id=baseline_scan_id,
+                actor="user",
+            )
+        else:
+            created = create_project_scan_snapshot(
+                _project_store(),
+                _scan_store(),
+                project_id,
+                walk_config=scan_config,
+                actor="user",
+            )
     except WalkError as exc:
         typer.echo(f"project_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
@@ -766,6 +791,7 @@ def project_scan(
         raise typer.Exit(1) from None
     result = created.walk_result
     snapshot = created.snapshot
+    info = created.incremental
     typer.echo(
         f"project_id={result.project_id} "
         f"scan_id={snapshot.scan_id} status={snapshot.status} "
@@ -773,7 +799,12 @@ def project_scan(
         f"files={result.file_count} directories={result.directories} "
         f"total_bytes={result.total_bytes} excluded={result.excluded} "
         f"case_collisions={len(result.case_collisions)} "
-        f"limit_reason={result.limit_reason or 'none'}"
+        f"limit_reason={result.limit_reason or 'none'} "
+        f"mode={info.mode if info else 'full'} "
+        f"baseline_scan_id={info.baseline_scan_id if info and info.baseline_scan_id else 'none'} "
+        f"reused_manifests={info.reused_manifests if info else 0} "
+        f"reparsed_manifests={info.reparsed_manifests if info else 0} "
+        f"fallback_reason={info.fallback_reason if info and info.fallback_reason else 'none'}"
     )
 
 

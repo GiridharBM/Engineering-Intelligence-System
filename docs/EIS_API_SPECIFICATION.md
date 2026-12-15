@@ -255,7 +255,7 @@ Audit payloads are redacted; the chain fields are always present. `GET /api/v1/a
 |---|---|
 | `eis project add <path>` | `POST /project-roots` |
 | `eis project list` | `GET /projects` |
-| `eis project scan <id>` | `POST /projects/{id}/scan` |
+| `eis project scan <id> [--incremental] [--baseline-scan-id ID]` | `POST /projects/{id}/scan` (incremental reuse is CLI/local only; no API route added) |
 | `eis project git <id>` | No API route; local read-only Git metadata only |
 | `eis project detect <id>` | No API route; local filename-based detection summary only |
 | `eis project manifests <id>` | No API route; local allowlisted manifest summary only |

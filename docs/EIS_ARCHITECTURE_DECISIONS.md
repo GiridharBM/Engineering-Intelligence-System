@@ -68,6 +68,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-055 | Persisted M2 scan settings and snapshot history | Accepted |
 | ADR-056 | Durable M2 project profiles from snapshots | Accepted |
 | ADR-057 | Explicit M2 retention with tombstone-mediated purge | Accepted |
+| ADR-058 | Safe incremental M2 rescan with hash-verified manifest reuse | Accepted |
 
 ---
 
@@ -787,6 +788,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Deletion is **not recoverable** from the database: tombstones plus audit events preserve IDs, hashes, statuses, timestamps and counts, but summary/profile bodies are gone. Operators must back up the database before an explicit purge if recovery is required. No scheduler or automatic purge is introduced.
 
 **Consequences.** Operators can bound snapshot/profile growth without weakening current-evidence or reference integrity, and the audit trail remains verifiable after purge. Tombstones retain minimal provenance forever (until a future explicit tombstone-retention decision), which is intentional. Incremental rescans, a project API and any tombstone compaction remain later work. M2 is not complete.
+
+---
+
+## ADR-058 — Safe incremental M2 rescan with hash-verified manifest reuse
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Re-running every scan re-parses every allowlisted manifest even when nothing changed, but an incremental shortcut must never return a different result from a full scan: same-size edits, renames, removals, exclusion changes and root replacement must all be detected, and parser time/count/byte truncation must stay deterministic for a given root/configuration.
+
+**Decision.**
+- Incremental rescan is explicit (`eis project scan --incremental`, optional `--baseline-scan-id`) and operates only on a registered project ID. No schema change: no new migration is added; baseline binding lives in the snapshot summary's `incremental` block (baseline scan ID/summary hash, mode, reused/reparsed manifest counts, fallback reason, file counts), which is covered by the snapshot `summary_hash` and the existing audit transaction.
+- A fresh bounded walker run always executes with the effective persisted+invocation configuration, so the admitted file set, sizes, exclusions, case collisions and root identity are ground truth from the walker. Timestamps are never trusted; no file list is persisted.
+- Detection is recomputed from the fresh walk exactly as a full scan. For manifests, every admitted allowlisted candidate is read through `safe_access` under the same per-file caps and SHA-256 hashed; the baseline parse (validated dependency/field entries from the baseline summary) is reused only when the hash matches exactly, the candidate format matches, and the baseline is the current, non-truncated snapshot with identical walker/detector/parser versions, root SHA/identity and configuration hash. Changed, new, previously-failed or oversized candidates are reparsed or issued exactly as the full parser would (subset parse under identical caps).
+- Any uncertainty — no/stale/superseded/invalid baseline, version or configuration change, root change, truncated baseline, candidates exceeding parser count/byte caps, or a file changing size during hash reads — falls back to the exact full-scan parse and records `mode=full_fallback` with a content-free reason. The resulting summary excluding the `incremental` block equals a clean full rescan for the same root/configuration. Partial/truncated new walks stay partial and are never presented as complete.
+- Recording reuses the existing snapshot transaction: the baseline is superseded through lifecycle rules, bound profiles go stale with `snapshot_superseded`, history is preserved, and audit failure rolls back with no partial state. Retention tombstone protections are untouched. No scheduler is introduced.
+
+**Consequences.** Unchanged manifests skip re-parsing but are still walked and hash-read, so incremental cost is lower-bounded by metadata walk + manifest reads; local gated measurements (40 manifests/120 sources) showed incremental ≈ full wall-clock, and no speedup is promised. Correctness is prioritised over savings: same-size edits are caught by content hash, removals/renames by the fresh walk, and every doubtful case degrades to the full path. A project API and the hosted 50k NFR-01 benchmark remain later M2 work. M2 is not complete.
 
 ---
 
