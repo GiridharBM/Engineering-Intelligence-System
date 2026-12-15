@@ -128,6 +128,8 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Tool-description poisoning | MCP server claims broader authority | Descriptions are data; tools allowlisted; policy fixed |
 | Output poisoning | Scanner output embeds instructions | Schema validation; output treated as data |
 | Memory poisoning | Injected "verified" incident | Verified state requires run evidence; user confirmation |
+| Incident text leakage | Private incident text (logs, errors, fixes) echoed to audit payloads, default CLI output or an external provider | Metadata-only audit/default output; text stored locally only, shown with explicit `--text`; no provider/FTS in foundation slice; bounded inputs with content-free errors |
+| Verified-without-evidence | Fix labelled verified with no recorded run/review | Capture always `hypothesised`; verified only via appended verification row (run/execution requires evidence hash) in the same audit transaction; append-only triggers |
 
 ### B5 — Skills
 

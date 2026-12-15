@@ -71,6 +71,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-058 | Safe incremental M2 rescan with hash-verified manifest reuse | Accepted |
 | ADR-059 | Bounded bearer-authenticated M2 project API | Accepted |
 | ADR-060 | Hosted nightly NFR-01 benchmark (absolute 60 s threshold) | Accepted |
+| ADR-061 | M3 incident knowledge v1: classified text, versioned signatures, evidence-gated verification | Accepted |
 
 ---
 
@@ -841,6 +842,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - No regression-percentage baseline is stored: the nightly gate asserts the absolute NFR-01 threshold only. Hosted timing is evidence for that runner class (ubuntu-latest, 4 vCPU class), not a universal guarantee for the reference laptop.
 
 **Consequences.** NFR-01 has reproducible hosted evidence without slowing or destabilising PR CI, and failure is a visible scheduled-job failure with an artifact. Runner variability remains a documented limitation; any future optimisation must be proposed with before/after hosted data rather than by weakening limits or the threshold. With this slice all M2 roadmap slices have implementation evidence; the milestone completion declaration and retrospective remain an owner decision. M2 is not declared complete by this ADR.
+
+---
+
+## ADR-061 — M3 incident knowledge v1: classified text, versioned signatures, evidence-gated verification
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** M3 needs durable incident/root-cause/solution knowledge with deterministic signatures before any retrieval (FTS5), scoring (ECS), PAM or Obsidian work. Incident text is untrusted and may contain sensitive operational detail; it must be classified, bounded and never confused with M2 scan data or echoed into audit/provider channels. The aspirational schema in EIS_DATABASE_SCHEMA.md §6 splits root causes/solutions/verifications into several tables with confidence and environment JSON; this first slice deliberately implements the smallest foundation that preserves those semantics without pre-building later milestones.
+
+**Decision.**
+- Add migration `0014_incident_knowledge` only: one `incidents` table (registered `project_id` or null — validated against the project registry at capture, never a root path; normalized title/symptom/error/root-cause/solution text; validated `error_code` token; `signature_hash` + string `signature_version`/`norm_version` so historical rows coexist across rule versions; state `hypothesised|verified`; creator; timestamps) with content-immutable lifecycle triggers (only `hypothesised -> verified` plus `updated_at`), and an append-only `incident_verifications` table (method `manual_review|test_run|execution`, optional evidence SHA-256, verifier, timestamp). No FTS, scoring, PAM, Obsidian, retrieval or provider calls in this slice.
+- Classification: metadata (IDs, project ID, state, versions, signature hash, timestamps, creator/verifier codes, field lengths/presence flags) is safe for default CLI output and audit payloads. Incident text after normalization is private local data stored only in SQLite: it is never written to audit events, never printed by default CLI output (`show --text` is the explicit local opt-in), and never sent to an external provider in this slice. Users must not paste secrets into incident text; no redaction completeness is claimed.
+- Normalization `incident-norm-v1`: Unicode NFC, CRLF/CR→LF, per-line trailing-space/tab strip, 3+ newline runs collapse to 2, outer blank lines removed; control chars other than LF/TAB, DEL, lone surrogates, oversized or empty-after-normalization inputs are rejected with content-free codes. Signature `incident-sig-v1` hashes normalized title+symptom+error text and error code only (not root-cause/solution), so reformatting-stable matching survives different proposed fixes; unknown stored versions fail closed on verification.
+- Provenance/verification: capture always starts `hypothesised` with creator + timestamps. State becomes `verified` only by appending a verification row in the same audit transaction; `test_run`/`execution` require a 64-hex evidence hash, `manual_review` records the human verifier. There is no path to label a fix verified without recorded verification evidence. Project removal does not delete incidents; their registered-ID provenance remains readable.
+- Writes are transactional with content-free chained audit events (`knowledge_incident_created`, `knowledge_incident_verified`); broken chains/failing sinks roll back with no partial state, following existing store patterns. Incident text is untrusted data and is never executed.
+
+**Consequences.** Later M3 slices can add FTS/ECS/retrieval over the normalized text and must handle `signature_version`/`norm_version` coexistence rather than rewriting history. Splitting root causes/solutions into their own tables (per the aspirational schema) is deferred until retrieval needs it. M3 is not complete: retrieval Recall@5, ECS invariants, reuse assessment, PAM and Obsidian remain future slices.
 
 ---
 

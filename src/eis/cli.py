@@ -43,6 +43,12 @@ from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_l
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
+from eis.core.incidents import (
+    IncidentError,
+    IncidentRecord,
+    create_incident,
+    record_incident_verification,
+)
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_scans import (
@@ -78,6 +84,7 @@ from eis.storage.audit_chain import AuditChainStore
 from eis.storage.consents import ConsentStore
 from eis.storage.db import default_database
 from eis.storage.gateway import build_sqlite_gateway
+from eis.storage.incidents import IncidentStore
 from eis.storage.plans import PlanStore
 from eis.storage.policy_decision_store import PolicyDecisionStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
@@ -106,6 +113,12 @@ retention_app = typer.Typer(
     no_args_is_help=True, help="Preview or explicitly purge eligible scan history."
 )
 project_app.add_typer(retention_app, name="retention")
+knowledge_app = typer.Typer(
+    no_args_is_help=True, help="Capture and verify local incident knowledge."
+)
+incident_app = typer.Typer(no_args_is_help=True, help="Manage incident records (summary-first).")
+knowledge_app.add_typer(incident_app, name="incident")
+app.add_typer(knowledge_app, name="knowledge")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
 app.add_typer(audit_app, name="audit")
@@ -1061,6 +1074,124 @@ def project_retention_purge(
         f"purged_snapshots={result.purged_snapshots} "
         f"purged_profiles={result.purged_profiles}"
     )
+
+
+def _incident_store() -> IncidentStore:
+    return IncidentStore(default_database(load_settings(require_provider=False)))
+
+
+def _echo_incident(record: IncidentRecord, *, include_text: bool) -> None:
+    typer.echo(
+        f"incident_id={record.incident_id} state={record.state} "
+        f"project_id={record.project_id or 'none'} "
+        f"signature_hash={record.signature_hash} "
+        f"signature_version={record.signature_version} "
+        f"norm_version={record.norm_version} "
+        f"created_at_ms={record.created_at_ms} "
+        f"title_chars={len(record.title_norm)} "
+        f"symptom_chars={len(record.symptom_norm)} "
+        f"has_error={record.error_norm is not None} "
+        f"has_root_cause={record.root_cause_norm is not None} "
+        f"has_solution={record.solution_norm is not None}"
+    )
+    if not include_text:
+        return
+    typer.echo(f"title={record.title_norm}")
+    typer.echo(f"symptoms={record.symptom_norm}")
+    if record.error_norm is not None:
+        typer.echo(f"error={record.error_norm}")
+    if record.root_cause_norm is not None:
+        typer.echo(f"root_cause={record.root_cause_norm}")
+    if record.solution_norm is not None:
+        typer.echo(f"solution={record.solution_norm}")
+
+
+@incident_app.command("add")
+def knowledge_incident_add(
+    title: str = typer.Option(..., help="Short incident title (private local text)."),
+    symptoms: str = typer.Option(..., help="Observed symptoms (private local text)."),
+    error_text: str | None = typer.Option(None, "--error-text"),
+    root_cause: str | None = typer.Option(None, "--root-cause"),
+    solution: str | None = typer.Option(None, "--solution"),
+    error_code: str | None = typer.Option(None, "--error-code"),
+    project: str | None = typer.Option(None, help="Registered project ID only."),
+) -> None:
+    """Capture one incident locally; text is never printed or audited raw."""
+    try:
+        record = create_incident(
+            _project_store(),
+            _incident_store(),
+            title=title,
+            symptoms=symptoms,
+            error_text=error_text,
+            root_cause=root_cause,
+            solution=solution,
+            error_code=error_code,
+            project_id=project,
+            creator="user",
+            actor="user",
+        )
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("knowledge_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_incident(record, include_text=False)
+
+
+@incident_app.command("show")
+def knowledge_incident_show(
+    incident_id: str = typer.Argument(...),
+    include_text: bool = typer.Option(False, "--text"),
+) -> None:
+    """Show one incident summary; stored text only with explicit --text."""
+    try:
+        record = _incident_store().get_incident(incident_id)
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    _echo_incident(record, include_text=include_text)
+
+
+@incident_app.command("list")
+def knowledge_incident_list(
+    project: str | None = typer.Option(None, help="Registered project ID filter."),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List incident summaries newest-first without incident text."""
+    try:
+        records = _incident_store().list_incidents(project_id=project, limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for record in records:
+        _echo_incident(record, include_text=False)
+
+
+@incident_app.command("verify")
+def knowledge_incident_verify(
+    incident_id: str = typer.Argument(...),
+    method: str = typer.Option(..., help="manual_review, test_run or execution."),
+    evidence_hash: str | None = typer.Option(None, "--evidence-hash"),
+) -> None:
+    """Record verification evidence; run-based methods require an evidence hash."""
+    try:
+        record = record_incident_verification(
+            _incident_store(),
+            incident_id,
+            method=method,  # type: ignore[arg-type]
+            evidence_hash=evidence_hash,
+            verifier="user",
+            actor="user",
+        )
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("knowledge_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_incident(record, include_text=False)
 
 
 @task_app.command("submit")
