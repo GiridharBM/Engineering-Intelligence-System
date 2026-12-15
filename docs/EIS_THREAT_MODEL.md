@@ -135,6 +135,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | ECS provenance inflation | Score implies run/artifact evidence or applicability that was never recorded | Facts mapped only from verification rows + explicit hashed target context; hash alone caps E at user-statement; verified-with-V<1.0 rejected; conservative defaults documented in ADR-063 |
 | Retrieval scope escape / silent filtering | Cross-project leakage, wrong-context ECS reuse, or applicability drops hidden from the operator | Scope filter applied in every candidate source; scores matched by exact target-context hash or recomputed ephemerally (labelled); hard-filter exclusions counted with codes (ADR-064); read-only retrieval writes nothing |
 | Reuse overclaim | Hypothetical fix presented as verified/recommended, or differences invented from prose | Evidence-backed dimensions only (unknown otherwise); <3 comparable → insufficient_evidence; solution hashed only, labelled hypothesis; missing/stale/partial profiles fail closed (ADR-065) |
+| PAM egress / untrusted remote results | Query or incident text sent without consent; malicious or malformed remote payloads poison ranking or leak data | Explicit config + durable C2 consent gate before transport (C3 refused, zero calls on denial); strict schema/size/time bounds with snippets discarded; candidates labelled untrusted, scope-rechecked, deduped; failures fall back locally with safe notices (ADR-066) |
 
 ### B5 — Skills
 

@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 sixth slice: PAM adapter contract + null adapter)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read Memory §7 (the only PAM contract; PAM is independent per ADR-012 — no unspecified third-party compatibility is claimed), provider/consent patterns (`ConsentGate`, durable `ConsentStore`, DataClass C0–C3 with C3 never sendable), and existing httpx adapter conventions. Added `eis.core.pam` (no migration): typed `PamAdapter` (`health`/`search`); `NullPAMAdapter` default returning no candidates/notice `disabled` so retrieval is unchanged; `HttpPAMAdapter` implementing exactly the §7 contract (`GET /v1/health`, `GET /v1/capabilities`, `POST /v1/search`) over injected transport with 3 s timeout, one connect retry, 256 KiB streaming cap, ≤100/top-k result caps, strict response schemas (exact keys, finite scores, kind allowlist, snippet ≤500 discarded at the boundary), 5-failure/60 s circuit breaker, and `api_version`≠1 disabling. Configuration is explicit env only (`EIS_PAM_BASE_URL` validated — no credentials/query/fragment in URL — optional `EIS_PAM_TOKEN` never printed); `eis knowledge pam status` reveals only configured/consent state. Consent: `search` authorizes the data class (default C2) before any transport; C3 is always refused; CLI wiring uses the existing `ConsentGate`+durable store for provider `pam` (grantable via the extended `eis consent grant --provider pam`); denial/short-circuit returns `consent_required` with zero transport calls. Retrieval opt-in is `--pam` only: mapped `pam:<incident_id>` candidates join RRF as `pam` after local scope re-checks (cross-scope counted), unmappable documents return as `pam_semantic_only`/`untrusted` metadata-only hits, and any failure (outage/invalid/consent/circuit/version) falls back to identical local ordering with a safe notice. Remote results cannot mutate incidents/scores/verifications/assessments/audit. No Obsidian/API/provider-model work; no live calls anywhere (fake transports in tests).
+
+**Tests:** `tests/test_pam_adapter.py` (9 tests) covers null-adapter retrieval equivalence, HTTP mapping with snippet-sentinel discard and auth header, schema/size validation failures, malformed/oversized bodies, connect-timeout retry-once + recovery, circuit-breaker open/half-open with a fake clock, result caps, api_version gating with zero search calls, consent-denial and C3 zero-transport guarantees, config URL validation + safe status, retrieval integration (pam source fusion, scope exclusion counting, pam-only labelling, failure fallback ordering, no DB/audit writes), and CLI status/opt-in privacy (URL/token/sentinel absent).
+
+**Verify (local):** focused `tests/test_pam_adapter.py` + retrieval suites → **18 passed**; full `pytest -q` → **562 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 142 files; `mypy src` → 80 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (pam module asserted; no migration); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 fifth slice: evidence-based reuse assessment)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

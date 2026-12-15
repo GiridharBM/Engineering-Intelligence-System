@@ -191,6 +191,8 @@ Adapter requirements:
 
 A `NullRetrievalAdapter` is the default when PAM is not configured.
 
+**Implemented (ADR-066).** `NullPAMAdapter` (no candidates, notice `disabled`) is the default; `HttpPAMAdapter` implements exactly the contract above with injected transport, strict response validation (snippets discarded), consent gating (C2 requires an active durable `pam` consent record via the existing `ConsentGate`; C3 never sent), scope re-checks and RRF integration behind `eis knowledge retrieve --pam`. Failures return safe notices (`service_error`, `invalid_response`, `timeout`, `circuit_open`, `unsupported_version`, `consent_required`, `not_configured`) and local retrieval continues unchanged. Status reporting reveals only configured/consent state.
+
 ## 8. Obsidian Projection
 
 The EIS vault is separate from any other vault.

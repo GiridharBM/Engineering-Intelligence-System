@@ -41,6 +41,7 @@ from eis.core.audit_anchor import (
 )
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.consent import ConsentGate
 from eis.core.ecs import (
     IncidentScoreRecord,
     TargetApplicability,
@@ -55,6 +56,7 @@ from eis.core.incidents import (
     record_incident_verification,
     search_incident_knowledge,
 )
+from eis.core.pam import HttpPAMAdapter, PamAdapter, PamConfig, PamConfigError, pam_status
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_scans import (
@@ -132,6 +134,8 @@ knowledge_app = typer.Typer(
 )
 incident_app = typer.Typer(no_args_is_help=True, help="Manage incident records (summary-first).")
 knowledge_app.add_typer(incident_app, name="incident")
+pam_app = typer.Typer(no_args_is_help=True, help="Inspect optional PAM adapter status.")
+knowledge_app.add_typer(pam_app, name="pam")
 app.add_typer(knowledge_app, name="knowledge")
 plan_app = typer.Typer(no_args_is_help=True, help="Run and inspect bounded task plans.")
 app.add_typer(consent_app, name="consent")
@@ -225,7 +229,7 @@ def consent_grant(
     ),
 ) -> None:
     """Persist explicit provider consent; never prints or stores a key."""
-    if provider not in EXTERNAL_PROVIDERS:
+    if provider not in EXTERNAL_PROVIDERS and provider != "pam":
         typer.echo(f"error: unsupported provider: {provider}", err=True)
         raise typer.Exit(1)
     selected = {item.strip().upper() for item in classes.split(",") if item.strip()}
@@ -1315,6 +1319,9 @@ def knowledge_retrieve(
     require_exact: bool = typer.Option(False, "--require-exact"),
     limit: int = typer.Option(10, min=1, max=50, help="Top-k results."),
     pool: int = typer.Option(50, min=1, max=200, help="Per-source candidate pool."),
+    pam: bool = typer.Option(
+        False, "--pam", help="Opt in to the configured PAM adapter (consent-gated)."
+    ),
 ) -> None:
     """Retrieve incidents locally (RRF + ECS rerank); read-only, metadata only."""
     try:
@@ -1352,6 +1359,18 @@ def knowledge_retrieve(
             )
         else:
             target = RetrievalTarget()
+        pam_adapter: PamAdapter | None = None
+        pam_notice_override: str | None = None
+        if pam:
+            try:
+                pam_config = PamConfig.from_environ()
+            except PamConfigError:
+                pam_config = None
+                pam_notice_override = "invalid_config"
+            if pam_config is None and pam_notice_override is None:
+                pam_notice_override = "not_configured"
+            elif pam_config is not None:
+                pam_adapter = _http_pam_adapter(pam_config)
         result = retrieve_incidents(
             _incident_store(),
             query,
@@ -1365,6 +1384,7 @@ def knowledge_retrieve(
             pool_size=pool,
             allow_analogous=allow_analogous,
             require_exact=require_exact,
+            pam_adapter=pam_adapter,
         )
     except IncidentError as exc:
         typer.echo(f"knowledge_error: {exc.code}", err=True)
@@ -1394,8 +1414,50 @@ def knowledge_retrieve(
             f"a={hit.ecs.a:.6f} r={hit.ecs.r:.6f} basis={hit.ecs.basis} "
             f"ecs_source={hit.ecs.source}"
         )
+    if pam:
+        typer.echo(
+            f"pam_notice={pam_notice_override or result.pam_notice or 'ok'} "
+            f"pam_scope_excluded={result.pam_scope_excluded}"
+        )
+        for remote in result.pam_only:
+            typer.echo(
+                f"pam_only document_id={remote.document_id} kind={remote.kind} "
+                f"score={remote.score:.6f} source={remote.source} trust={remote.trust}"
+            )
     if not result.hits:
         typer.echo("results=0")
+
+
+def _pam_authorize(data_class: str) -> None:
+    gate = ConsentGate(lookup=_consent_store())
+    gate.authorize(cast(ModelProviderName, "pam"), cast(DataClass, data_class))
+
+
+def _http_pam_adapter(config: PamConfig) -> HttpPAMAdapter:
+    return HttpPAMAdapter(config, authorize=_pam_authorize)
+
+
+@pam_app.command("status")
+def knowledge_pam_status() -> None:
+    """Report PAM configured/consent state only; never the URL or token."""
+    try:
+        config = PamConfig.from_environ()
+    except PamConfigError:
+        typer.echo("pam_configured=false pam_consent=not_configured pam_notice=invalid_config")
+        return
+    if config is None:
+        status = pam_status(None, consent_state="not_configured")
+    else:
+        try:
+            _pam_authorize("C2")
+            consent_state = "granted"
+        except Exception:
+            consent_state = "required"
+        status = pam_status(config, consent_state=consent_state)
+    typer.echo(
+        f"pam_configured={str(status['configured']).lower()} "
+        f"pam_consent={status['consent']} pam_notice={status['notice']}"
+    )
 
 
 def _echo_assessment(assessment: ReuseAssessmentRecord) -> None:
