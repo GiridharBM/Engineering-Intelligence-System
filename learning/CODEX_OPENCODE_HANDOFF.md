@@ -1261,6 +1261,8 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (handoff commit `d2e2649`):** run `49561642177` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
+**Hosted result (handoff commit `a630340`):** run `49565317937` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+
 ---
 
 ## 2026-11-27 — OpenCode (M3 seventh slice: one-way Obsidian projection)
