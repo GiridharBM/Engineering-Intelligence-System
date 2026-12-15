@@ -1259,7 +1259,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** milestone completion declaration + retrospective (owner decision); all roadmap slices now have implementation evidence. M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `dfc1db1`):** CI run `49487530363` reached `status=completed`, **`conclusion=success`**, 13/13 jobs. Benchmark run `49487574803` (manual `workflow_dispatch` on `dfc1db1`) reached `status=completed`, **`conclusion=success`** (1/1 job). Artifact `nfr01-result` (id `16853029772`, 897 bytes) result JSON: **pass** — cold scan+profile **2.214 s** (scan 2.210 s, profile 0.004 s), warm repeat 2.208 s, fixture creation 0.813 s (excluded/reported), threshold 60.0 s, 50,000 files, truncated=false, manifests 5, issues 0, all checks true; environment Linux x86_64 (kernel 7.0.0-1018-aws), 4 CPUs, Python 3.12.16, GitHub-hosted runner. Local Windows hashes differ (CRLF text writes); determinism is asserted within each run. No `.env`, credential, live provider/AWS call or cloud resource was used (dispatch used the already-configured local git credential helper silently; it was never printed). A fresh complete CI run for this handoff commit is verified separately; the benchmark workflow does not run on push by design.
 
 ---
 
