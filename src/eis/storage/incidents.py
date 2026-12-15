@@ -229,6 +229,36 @@ class IncidentStore:
                 ).fetchall()
         return tuple(_incident_from_row(row) for row in rows)
 
+    def find_by_signature(
+        self, signature_hash: str, *, limit: int = 20
+    ) -> tuple[IncidentRecord, ...]:
+        if not _HASH_RE.fullmatch(signature_hash):
+            raise IncidentError("invalid_signature_hash")
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM incidents WHERE signature_hash = ?
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                (signature_hash, limit),
+            ).fetchall()
+        return tuple(_incident_from_row(row) for row in rows)
+
+    def find_by_error_code(self, error_code: str, *, limit: int = 20) -> tuple[IncidentRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM incidents WHERE error_code = ?
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                (error_code, limit),
+            ).fetchall()
+        return tuple(_incident_from_row(row) for row in rows)
+
     def list_verifications(self, incident_id: str) -> tuple[VerificationRecord, ...]:
         if not isinstance(incident_id, str) or not _INCIDENT_ID_RE.fullmatch(incident_id):
             raise IncidentError("incident_not_found")
