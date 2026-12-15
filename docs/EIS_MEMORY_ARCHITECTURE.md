@@ -110,6 +110,8 @@ Rules:
 - ECS is used for ranking and display, never as a substitute for evidence.
 - Calibration is evaluated in M12 against human applicability judgements; until then, the weights are a documented heuristic.
 
+**Implemented mapping (ADR-063, `ecs-v1`).** Components are derived only from recorded facts: V from verification rows (run+hash 1.0; manual review 0.9; captured error without verification 0.5; otherwise 0.2; superseded 0.0 when such records exist); E is `user_statement` 0.6 for all currently capturable records (no artifact/tool-output provenance is persisted yet, and an evidence hash alone never implies it); A only from explicit caller-supplied, hashed target context (default `unknown` 0.2); R = exp(-age_days/365) clamped at age 0. Components round half-even to 6dp, ECS to 2dp. Scores persist append-only (`incident_scores`, migration 0016) bound to incident ID, target-context hash and facts hash with atomic content-free audit events; identical recomputation is idempotent and history is never overwritten.
+
 ## 5. Retrieval Pipeline
 
 ```

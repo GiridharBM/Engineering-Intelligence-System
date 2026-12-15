@@ -109,6 +109,7 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "incidents",
             "incident_verifications",
             "incidents_fts",
+            "incident_scores",
             "task_plans",
             "task_plan_steps",
         } <= tables
@@ -150,9 +151,11 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "incidents_fts_ai",
             "incidents_fts_ad",
             "incidents_fts_au",
+            "incident_scores_no_update",
+            "incident_scores_no_delete",
         } <= triggers
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version[0] == "0015_incident_fts"
+        assert version[0] == "0016_incident_scores"
         columns = {row[1] for row in connection.execute("PRAGMA table_info(task_plan_steps)")}
         assert {"arguments_json", "attempt_count"} <= columns
 

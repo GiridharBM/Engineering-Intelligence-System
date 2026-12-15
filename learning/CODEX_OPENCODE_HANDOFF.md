@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 third slice: deterministic ECS scores)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read EIS_MEMORY_ARCHITECTURE.md §4 (ECS=100*(0.45V+0.25E+0.20A+0.10R), verified-with-V<1.0 rejected, scores stored with breakdowns), ADR-061/062, and the incident/verification schema. Provenance audit: today only verification rows (method+evidence hash), normalized text presence, creator and timestamps are persisted — there are no artifact/tool-output evidence records and no stack/version fields. Decision (ADR-063): persist scores (migration `0016_incident_scores`, append-only, atomic content-free audit) because §4 requires stored breakdowns and retrieval will need them; the pure `ecs-v1` computation in `eis.core.ecs` maps conservatively to recorded facts only — run+hash V=1.0, manual review V=0.9, captured-error observed V=0.5, hypothesised V=0.2, superseded V=0.0 (pure-function support; current schema cannot produce superseded). Verified state with V<1.0 raises `ecs_inconsistent_verification` (so a manual-review-only incident flipped verified by the store is unscorable until run evidence exists — documented strictness). E is `user_statement` 0.6 for all currently capturable records: an evidence hash alone never implies tool-output/artifact evidence (0.8/1.0 and model-reasoning/none exist only as explicit pure inputs). A comes only from explicit caller target context (stack/version tokens + asserted level) bound by `target_context_hash`, default unknown 0.2. R=exp(-age_days/365), future timestamps clamp to age 0. Rounding: components half-even 6dp, ECS half-even 2dp from raw values. Rows bind incident ID, facts hash (facts+updated_at+verification IDs+context+age/R+calculated inputs), formula version and safe source-facts JSON (bools/counts/state — no text); unique `(incident_id, facts_hash)` makes identical recomputation idempotent while new evidence appends history. CLI `eis knowledge incident score|scores [--applicability … --stack … --version … --at-ms …]` is summary-first and prints breakdowns only. No RRF/retrieval/reuse/PAM/Obsidian/provider work.
+
+**Tests:** `tests/test_incident_ecs.py` (11 tests) covers table-driven V/E/A values and weighting (74.0 reference case), recency boundaries (0/365/730 days, half-day, future clamp), deterministic rounding/repeat calculation, verified-without-matching-evidence rejection (pure + persisted manual-review case), hash≠tool-output provenance sufficiency, applicability validation + context-hash stability, persisted idempotency/history preservation across new evidence, restart persistence, append-only triggers, failing-sink/broken-chain rollback with no score rows, 0015→head migration, and CLI privacy (sentinel/root absent, breakdown present).
+
+**Verify (local):** focused `tests/test_incident_ecs.py` → **11 passed**; full `pytest -q` → **535 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 135 files; `mypy src` → 76 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0016 + ecs module asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** RRF/applicability retrieval + reuse assessment, PAM adapter, Obsidian projection; evidence-table provenance upgrades for E tiers. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 second slice: local FTS5 incident search)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

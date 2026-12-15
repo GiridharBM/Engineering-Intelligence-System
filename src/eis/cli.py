@@ -41,6 +41,11 @@ from eis.core.audit_anchor import (
 )
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.ecs import (
+    IncidentScoreRecord,
+    TargetApplicability,
+    score_incident,
+)
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.incidents import (
@@ -1217,6 +1222,69 @@ def knowledge_search(
         )
     if not hits:
         typer.echo("results=0")
+
+
+def _echo_score(score: IncidentScoreRecord) -> None:
+    typer.echo(
+        f"score_id={score.score_id} incident_id={score.incident_id} "
+        f"ecs={score.ecs:.2f} v={score.v:.6f} e={score.e:.6f} "
+        f"a={score.a:.6f} r={score.r:.6f} "
+        f"formula={score.formula_version} basis={score.verification_basis} "
+        f"evidence_kind={score.evidence_kind} applicability={score.applicability} "
+        f"state_at_scoring={score.state_at_scoring} age_days={score.age_days:.6f} "
+        f"calculated_at_ms={score.calculated_at_ms} "
+        f"target_context_hash={score.target_context_hash}"
+    )
+
+
+@incident_app.command("score")
+def knowledge_incident_score(
+    incident_id: str = typer.Argument(...),
+    applicability: str = typer.Option(
+        "unknown", help="exact|same_stack_different_version|analogous|unknown."
+    ),
+    stack: str | None = typer.Option(None, help="Explicit target stack token."),
+    version: str | None = typer.Option(None, help="Explicit target version token."),
+    at_ms: int | None = typer.Option(
+        None, "--at-ms", min=1, help="Calculation timestamp override."
+    ),
+) -> None:
+    """Compute and persist one deterministic ECS score with its breakdown."""
+    try:
+        target = TargetApplicability(
+            level=applicability,  # type: ignore[arg-type]
+            stack=stack,
+            version=version,
+        )
+        score = score_incident(
+            _incident_store(),
+            incident_id,
+            applicability=target,
+            calculated_at_ms=at_ms,
+            actor="user",
+        )
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("knowledge_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_score(score)
+
+
+@incident_app.command("scores")
+def knowledge_incident_scores(
+    incident_id: str = typer.Argument(...),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List persisted ECS score history newest-first without incident text."""
+    try:
+        scores = _incident_store().list_scores(incident_id, limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for score in scores:
+        _echo_score(score)
 
 
 @task_app.command("submit")

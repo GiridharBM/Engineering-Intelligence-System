@@ -73,6 +73,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-060 | Hosted nightly NFR-01 benchmark (absolute 60 s threshold) | Accepted |
 | ADR-061 | M3 incident knowledge v1: classified text, versioned signatures, evidence-gated verification | Accepted |
 | ADR-062 | Local-only FTS5 incident index with safe query grammar | Accepted |
+| ADR-063 | Persisted deterministic ECS scores from recorded facts only | Accepted |
 
 ---
 
@@ -877,6 +878,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Sensitivity note: FTS shadow tables contain the same private text/token data as the incidents table and backups of the database therefore carry the same classification; users must not store secrets in incident text (no secret detection is claimed).
 
 **Consequences.** Local retrieval works over normalized incident text with deterministic, bounded, private behavior on verified SQLite builds (local 3.53.1; CI matrix exercises 0015 on Ubuntu/Windows/macOS). ECS scoring, RRF/applicability retrieval and reuse assessment remain later slices and must consume this bounded metadata/rank surface rather than raw queries to providers. M3 is not complete.
+
+---
+
+## ADR-063 — Persisted deterministic ECS scores from recorded facts only
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** EIS_MEMORY_ARCHITECTURE.md §4 defines ECS = 100*(0.45V+0.25E+0.20*A+0.10R) with documented component scales, requires stored breakdowns, and rejects verified states with V<1.0. Today's persisted provenance is narrower than the formula's evidence/applicability vocabulary: there are verification rows (method + optional evidence hash) and normalized incident text, but no artifact/tool-output evidence records and no stack/version fields on incidents.
+
+**Decision.**
+- Persist scores (migration `0016_incident_scores`): append-only `incident_scores` rows bind incident ID, ECS + all four components, formula version `ecs-v1`, applicability level, evidence kind, verification basis, state at scoring, age days, a target-context hash, a facts hash, safe source-facts JSON (booleans/counts/state only — never incident text), and calculation timestamp. Unique `(incident_id, facts_hash)` enforces idempotency: recomputing with identical facts, context and calculation instant returns the existing row; new evidence or a new calculation instant appends history and never overwrites. Writes are atomic with a content-free `knowledge_incident_scored` audit event.
+- Conservative persisted-fact mapping (no inference from hashes or missing fields): run verification *with* evidence hash → V=1.0 (`run`); manual review → V=0.9 (`manual`); captured error text without verification → V=0.5 (`observed`); otherwise V=0.2 (`hypothesised`); superseded → V=0.0 (supported by the pure function for future records; the current schema cannot produce superseded incidents). A `verified` state with V<1.0 is rejected (`ecs_inconsistent_verification`) — notably, a manual-review-only incident flipped to verified by the store is unscorable until run evidence exists; this strictness is intentional per §4.
+- Evidence quality E: every record capturable today maps to `user_statement` 0.6 (creator-recorded). An evidence hash alone never implies tool-output (0.8) or artifact+tool-output (1.0) evidence; those kinds (and `model_reasoning` 0.3 / `none` 0.0) exist only as explicit pure-function inputs until an evidence table persists them.
+- Applicability A: only from explicit caller-supplied target context (stack/version tokens + asserted level), bound by `target_context_hash`; `exact` requires stack+version, stack-levels require stack, default is `unknown` 0.2. The relationship is asserted, never inferred from incident text.
+- Recency R = exp(-age_days/365) from incident creation to the calculation instant, age clamped at 0 for future timestamps. Rounding is stable: components half-even to 6dp, ECS half-even to 2dp from raw components. ECS is a documented heuristic, not a probability.
+- CLI `eis knowledge incident score|scores` is summary-first (components/basis/versions/hash only, no incident text), computed-on-explicit-command only; no audit event is written for reads, and no RRF/retrieval/PAM/Obsidian/provider work is included.
+
+**Consequences.** Scores stored today are reproducible from their recorded facts/context and remain valid explanations when evidence or rules change (new rows, `ecs-v1` coexistence via the version column). The E=1.0/0.8 tiers and non-unknown A tiers require future provenance (evidence records / stack fields) rather than inference. M3 is not complete: ECS invariants are table-tested at component level, but retrieval ranking consumption remains a later slice.
 
 ---
 

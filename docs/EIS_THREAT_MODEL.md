@@ -132,6 +132,7 @@ B7 Evidence boundary: workspace <-> append-only ledger
 | Verified-without-evidence | Fix labelled verified with no recorded run/review | Capture always `hypothesised`; verified only via appended verification row (run/execution requires evidence hash) in the same audit transaction; append-only triggers |
 | FTS query injection / leakage | Crafted query escapes scope, injects operators, or leaks private text via results/logs/audit | Literal-term grammar rejects operators/quotes/colons/asterisks; parameterized MATCH; project filter enforced in SQL; metadata-only results; queries never persisted, audited or logged; bounded length/terms/time/results |
 | FTS shadow-table exposure | Index copies of private incident text treated as non-sensitive in backups/exports | Shadow tables documented as same-classification private data inside the local DB; no export/provider path in this slice; existing no-secrets warning retained |
+| ECS provenance inflation | Score implies run/artifact evidence or applicability that was never recorded | Facts mapped only from verification rows + explicit hashed target context; hash alone caps E at user-statement; verified-with-V<1.0 rejected; conservative defaults documented in ADR-063 |
 
 ### B5 — Skills
 
