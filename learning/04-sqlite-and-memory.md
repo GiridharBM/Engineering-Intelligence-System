@@ -179,6 +179,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M3 Obsidian projection | Migration 0018: `obsidian_projections` metadata keyed by vault fingerprint (never the path) + lifecycle trigger; metadata-only deterministic notes under `<vault>/EIS/`, drift refusal, archive-not-delete, atomic writes; SQLite authoritative |
 | M4 skill packages v1 | Migration 0019: append-only `skill_packages` quarantine registry (package hash unique/idempotent, trust classes, stage results + report hash, relative quarantine path); V1–V9 inert validation, reserved-capability rejection, atomic content-free audit |
 | M4 skill activation | Migration 0020: `skill_active_versions` one pointer per skill name (identity-immutable lifecycle trigger); declarative-only atomic activate/switch/deactivate/revoke with content-free audit, idempotent re-activation, immediate next-lookup effect |
+| M4 skill grants | Migration 0021: append-only `skill_grants` (version-hash/principal binding, expiring effective set, policy version/hash, partial unique active index); grants = requested ∩ approved ∩ ceiling via recorded policy gate; pure per-check re-resolution, immediate revocation |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |
