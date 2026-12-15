@@ -12,6 +12,7 @@ import uuid
 from typing import Literal, cast
 
 from eis.core.incidents import IncidentError
+from eis.core.skill_grants import GrantDraft, GrantRecord
 from eis.core.skill_packages import (
     SKILL_PARSER_VERSION,
     VALIDATOR_VERSION,
@@ -144,6 +145,182 @@ class SkillPackageStore:
                 (limit,),
             ).fetchall()
         return tuple(_package_from_row(row) for row in rows)
+
+    def record_grant(self, draft: GrantDraft, *, actor: str = "user") -> GrantRecord:
+        """Insert one active grant atomically with its audit event (idempotent)."""
+        _validate_actor(actor)
+        _validate_grant_draft(draft)
+        capabilities_json = _canonical({"capabilities": list(draft.capabilities)})
+        now = _now_ms()
+        if draft.expires_at_ms < 1:
+            raise IncidentError("invalid_expiry")
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    """
+                    SELECT * FROM skill_grants
+                    WHERE skill_name = ? AND principal = ? AND package_hash = ?
+                      AND status = 'active'
+                    """,
+                    (draft.skill_name, draft.principal, draft.package_hash),
+                ).fetchone()
+                if existing is not None:
+                    if (
+                        str(existing["capabilities_json"]) == capabilities_json
+                        and int(existing["expires_at"]) == draft.expires_at_ms
+                        and str(existing["package_id"]) == draft.package_id
+                    ):
+                        return _grant_from_row(existing)
+                    raise IncidentError("grant_conflict")
+                grant_id = f"grt_{uuid.uuid4().hex}"
+                connection.execute(
+                    """
+                    INSERT INTO skill_grants
+                        (id, skill_name, package_id, package_hash, version, principal,
+                         capabilities_json, status, expires_at, policy_version,
+                         policy_hash, created_at, updated_at, revoked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        grant_id,
+                        draft.skill_name,
+                        draft.package_id,
+                        draft.package_hash,
+                        draft.version,
+                        draft.principal,
+                        capabilities_json,
+                        draft.expires_at_ms,
+                        draft.policy_version,
+                        draft.policy_hash,
+                        now,
+                        now,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_capability_granted",
+                    actor=actor,
+                    subject_type="skill_grant",
+                    subject_id=grant_id,
+                    decision="granted",
+                    occurred_at_ms=now,
+                    payload={
+                        "capabilities": list(draft.capabilities),
+                        "expires_at_ms": draft.expires_at_ms,
+                        "grant_id": grant_id,
+                        "package_hash": draft.package_hash,
+                        "package_id": draft.package_id,
+                        "policy_hash": draft.policy_hash,
+                        "policy_version": draft.policy_version,
+                        "principal": draft.principal,
+                        "skill_name": draft.skill_name,
+                        "version": draft.version,
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_grants WHERE id = ?", (grant_id,)
+                ).fetchone()
+                assert row is not None
+                return _grant_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("grant_write_failed") from None
+
+    def revoke_grant_record(self, grant_id: str, *, actor: str = "user") -> GrantRecord:
+        """Atomically revoke one grant; effective on the next check."""
+        _validate_actor(actor)
+        if not re.fullmatch(r"^grt_[0-9a-f]{32}$", grant_id):
+            raise IncidentError("grant_not_found")
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    "SELECT * FROM skill_grants WHERE id = ?", (grant_id,)
+                ).fetchone()
+                if existing is None:
+                    raise IncidentError("grant_not_found")
+                if str(existing["status"]) == "revoked":
+                    return _grant_from_row(existing)
+                connection.execute(
+                    """
+                    UPDATE skill_grants
+                    SET status = 'revoked', revoked_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, now, grant_id),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_capability_revoked",
+                    actor=actor,
+                    subject_type="skill_grant",
+                    subject_id=grant_id,
+                    decision="revoked",
+                    occurred_at_ms=now,
+                    payload={
+                        "grant_id": grant_id,
+                        "package_hash": str(existing["package_hash"]),
+                        "principal": str(existing["principal"]),
+                        "skill_name": str(existing["skill_name"]),
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_grants WHERE id = ?", (grant_id,)
+                ).fetchone()
+                assert row is not None
+                return _grant_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("grant_write_failed") from None
+
+    def get_grant(self, grant_id: str) -> GrantRecord:
+        if not isinstance(grant_id, str) or not re.fullmatch(r"^grt_[0-9a-f]{32}$", grant_id):
+            raise IncidentError("grant_not_found")
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_grants WHERE id = ?", (grant_id,)
+            ).fetchone()
+        if row is None:
+            raise IncidentError("grant_not_found")
+        return _grant_from_row(row)
+
+    def get_active_grant(self, skill_name: str, principal: str) -> GrantRecord | None:
+        with self._database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM skill_grants
+                WHERE skill_name = ? AND principal = ? AND status = 'active'
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+                """,
+                (skill_name, principal),
+            ).fetchone()
+        return _grant_from_row(row) if row is not None else None
+
+    def list_grants(
+        self, *, skill_name: str | None = None, limit: int = 100
+    ) -> tuple[GrantRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            if skill_name is None:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_grants
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_grants WHERE skill_name = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
+                    """,
+                    (skill_name, limit),
+                ).fetchall()
+        return tuple(_grant_from_row(row) for row in rows)
 
     def get_package_by_hash(self, package_hash: str) -> SkillPackageRecord:
         if not isinstance(package_hash, str) or not _HASH_RE.fullmatch(package_hash):
@@ -332,6 +509,41 @@ class SkillPackageStore:
                 (limit,),
             ).fetchall()
         return tuple(_pointer_from_row(row) for row in rows)
+
+
+def _validate_grant_draft(draft: GrantDraft) -> None:
+    if not _HASH_RE.fullmatch(draft.package_hash) or not _HASH_RE.fullmatch(draft.policy_hash):
+        raise IncidentError("invalid_grant")
+    if not draft.capabilities or len(draft.capabilities) > 20:
+        raise IncidentError("invalid_grant")
+    if len(set(draft.capabilities)) != len(draft.capabilities):
+        raise IncidentError("invalid_grant")
+
+
+def _grant_from_row(row: sqlite3.Row) -> GrantRecord:
+    try:
+        parsed = json.loads(str(row["capabilities_json"]))
+    except (TypeError, json.JSONDecodeError):
+        raise IncidentError("grant_invalid") from None
+    capabilities = parsed.get("capabilities") if isinstance(parsed, dict) else None
+    if not isinstance(capabilities, list) or any(not isinstance(c, str) for c in capabilities):
+        raise IncidentError("grant_invalid")
+    return GrantRecord(
+        grant_id=str(row["id"]),
+        skill_name=str(row["skill_name"]),
+        package_id=str(row["package_id"]),
+        package_hash=str(row["package_hash"]),
+        version=str(row["version"]),
+        principal=str(row["principal"]),
+        capabilities=tuple(capabilities),
+        status=cast(Literal["active", "revoked"], str(row["status"])),
+        expires_at_ms=int(row["expires_at"]),
+        policy_version=str(row["policy_version"]),
+        policy_hash=str(row["policy_hash"]),
+        created_at_ms=int(row["created_at"]),
+        updated_at_ms=int(row["updated_at"]),
+        revoked_at_ms=int(row["revoked_at"]) if row["revoked_at"] is not None else None,
+    )
 
 
 def _pointer_from_row(row: sqlite3.Row) -> ActiveVersionRecord:

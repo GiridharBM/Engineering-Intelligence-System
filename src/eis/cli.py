@@ -93,6 +93,12 @@ from eis.core.runtime import (
     SessionTaskRuntime,
     TaskRecord,
 )
+from eis.core.skill_grants import (
+    GrantRecord,
+    effective_capabilities,
+    grant_skill_capabilities,
+    revoke_skill_grant,
+)
 from eis.core.skill_packages import (
     ActiveVersionRecord,
     SkillPackageError,
@@ -1889,6 +1895,114 @@ def skill_pointers(
         _echo_pointer(pointer)
     if not pointers:
         typer.echo("results=0")
+
+
+def _skill_policy(policy_file: Path | None) -> tuple[PolicyService, PolicyEngine]:
+    database = default_database(load_settings(require_provider=False))
+    selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+    engine = PolicyEngine(selected)
+    service = PolicyService(engine, SqlitePolicyDecisionSink(database))
+    return service, engine
+
+
+def _echo_grant(grant: GrantRecord) -> None:
+    typer.echo(
+        f"grant_id={grant.grant_id} skill_name={grant.skill_name} "
+        f"package_id={grant.package_id} package_hash={grant.package_hash} "
+        f"version={grant.version} principal={grant.principal} "
+        f"capabilities={','.join(grant.capabilities)} status={grant.status} "
+        f"expires_at_ms={grant.expires_at_ms} policy_version={grant.policy_version}"
+    )
+
+
+@skill_app.command("grant")
+def skill_grant(
+    identifier: str = typer.Argument(..., help="Active package ID or hash."),
+    principal: str = typer.Option(..., help="Explicit principal receiving the grant."),
+    capability: list[str] = typer.Option([], "--capability"),  # noqa: B008
+    ttl_days: int = typer.Option(30, "--ttl-days", min=1, max=3650),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Grant the capability intersection for the active declarative version."""
+    try:
+        service, engine = _skill_policy(policy_file)
+        grant = grant_skill_capabilities(
+            _skill_package_store(),
+            service,
+            engine,
+            identifier,
+            principal=principal,
+            approved=tuple(capability),
+            ttl_ms=ttl_days * 86_400_000,
+            actor="user",
+        )
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except (AuditIntegrityError, PolicyError):
+        typer.echo("skill_error: grant_failed", err=True)
+        raise typer.Exit(1) from None
+    _echo_grant(grant)
+
+
+@skill_app.command("grants")
+def skill_grants(
+    skill: str | None = typer.Option(None, "--skill"),
+    limit: int = typer.Option(100, min=1, max=100),
+) -> None:
+    """List skill capability grants newest-first (safe metadata only)."""
+    try:
+        grants = _skill_package_store().list_grants(skill_name=skill, limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for grant in grants:
+        _echo_grant(grant)
+    if not grants:
+        typer.echo("results=0")
+
+
+@skill_app.command("revoke-grant")
+def skill_revoke_grant(
+    grant_id: str = typer.Argument(...),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Revoke one grant through the policy gate (effective next check)."""
+    try:
+        service, _engine = _skill_policy(policy_file)
+        grant = revoke_skill_grant(_skill_package_store(), service, grant_id, actor="user")
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except (AuditIntegrityError, PolicyError):
+        typer.echo("skill_error: grant_failed", err=True)
+        raise typer.Exit(1) from None
+    _echo_grant(grant)
+
+
+@skill_app.command("effective")
+def skill_effective(
+    skill_name: str = typer.Argument(...),
+    principal: str = typer.Option(..., help="Principal to check."),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Print currently effective capabilities re-resolved for this check."""
+    try:
+        _service, engine = _skill_policy(policy_file)
+        effective = effective_capabilities(_skill_package_store(), engine, skill_name, principal)
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"skill_name={skill_name} principal={principal} "
+        f"capabilities={','.join(sorted(effective)) or 'none'}"
+    )
 
 
 @task_app.command("submit")

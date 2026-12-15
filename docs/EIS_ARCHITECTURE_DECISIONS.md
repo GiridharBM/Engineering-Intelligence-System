@@ -80,6 +80,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-067 | One-way Obsidian projection: vault-confined, drift-guarded, archive-not-delete | Accepted |
 | ADR-068 | Non-executing M4 skill packages: strict SKILL.md/manifest schemas, quarantine-first validation | Accepted |
 | ADR-069 | Declarative skill activation pointers: atomic audited transitions, no grants | Accepted |
+| ADR-070 | Least-privilege version-bound skill grants: triple intersection, policy-gated, immediately revocable | Accepted |
 
 ---
 
@@ -1005,6 +1006,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - CLI is explicit and summary-first: `eis skill activate <id-or-hash>`, `deactivate <name>`, `revoke <name>`, `pointers` — IDs, hashes, versions, statuses and timestamps only, never package text or quarantine/absolute paths. No grants, execution, T2, built-ins or API routes in this slice.
 
 **Consequences.** Operators can pin exactly one validated declarative version per skill and switch/revoke it atomically with a complete audit trail, while executable packages and capability grants remain impossible until their dedicated slices. M4 is not complete.
+
+---
+
+## ADR-070 — Least-privilege version-bound skill grants: triple intersection, policy-gated, immediately revocable
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Activation (ADR-069) deliberately grants nothing. Granting real capabilities now requires least-privilege binding to one activated declarative version, an explicit principal, and the existing policy system as the only authorization path — never package metadata alone, and never a skill expanding itself.
+
+**Decision.**
+- Add migration `0021_skill_grants`: append-only grant rows bind skill name, package ID/hash, version, explicit principal, effective capability set, expiry, and the policy version/hash evaluated; a partial unique index enforces at most one active grant per (skill, principal, package hash). Revocation is a lifecycle transition to `revoked` with `revoked_at` (history preserved, deletes abort), written in the same immediate transaction as its content-free audit event.
+- Effective capabilities are always the intersection of package-requested ∩ operator-approved ∩ policy-ceiling (capabilities the policy engine explicitly allows for principal `skill:<name>@<version>` on resource `skill:<name>@<version>`). Empty intersections, wildcards, reserved capabilities (including `project.write`), unknown capabilities and duplicates are rejected before any write.
+- Grant and revoke both pass the recorded `PolicyService` gate for the reserved `skill.grant_capability` action by the operator principal (`agent:operator`) on the skill-version resource; deny-by-default applies when no rule permits it. A skill-principal request can never satisfy the grantor gate, so self-granting is structurally impossible.
+- Grants bind to the *currently active* declarative package hash: switching versions orphans prior grants (they no longer match the pointer), executable/invalid/inactive packages are denied, and granting changes no package, pointer, quarantine or activation record. Re-granting identical active terms is idempotent; conflicting active terms require revocation first (`grant_conflict`).
+- `effective_capabilities` is a pure re-check on every use: it re-resolves the active pointer, package identity/trust/status, active-grant status and expiry (expiry is exclusive at the boundary instant), the requested set, and the policy ceiling; any inconsistency yields the empty set. Revocation is therefore effective on the very next check with no cached state. Ceiling re-evaluation uses the pure engine; grant/revoke evaluations go through the recorded service.
+- CLI: `eis skill grant|grants|revoke-grant|effective` with explicit principal, repeated `--capability` approvals, TTL, and optional `--policy` file (shipped default policy denies, so grants require an operator policy). No execution, T2, built-ins or API routes in this slice.
+
+**Consequences.** Capability authority is explicit, version-pinned, expiring and instantly revocable, with the policy engine — not package metadata — as the ceiling. Executable-trust packages stay ungrantable until T2 evaluation and A5 exist. M4 is not complete.
 
 ---
 

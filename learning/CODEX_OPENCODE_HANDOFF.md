@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M4 third slice: least-privilege skill grants)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-068/069, migration 0019/0020, package/activation contracts, and policy/approval patterns (`PolicyService` records every decision before returning; shipped default policy is deny-all; skill principals are `name@version`-bound; `skill.grant_capability` is reserved to the human/operator). Added migration `0021_skill_grants` only, `eis.core.skill_grants`, grant store methods, and CLI `eis skill grant|grants|revoke-grant|effective` (ADR-070). Grants bind skill name + package ID/hash + version + explicit principal + expiry + evaluated policy version/hash; a partial unique index allows one active grant per (skill, principal, package hash). Effective set = package-requested ∩ operator-approved ∩ policy-ceiling (engine allow for `skill:<name>@<version>` on `skill:<name>@<version>`); empty intersections, wildcards, reserved (`project.write` etc.), unknown and duplicate capabilities are rejected before writes. Grant and revoke both pass the recorded PolicyService gate for `agent:operator` / `skill.grant_capability` (default-deny; skills cannot self-grant). Only the currently active declarative version can be granted (executable → denied, inactive → `skill_not_active`, invalid → denied); switching versions orphans prior grants automatically. `effective_capabilities` re-resolves pointer, package identity/trust/status, active grant, expiry (exclusive boundary) and ceiling on every call and fails closed to empty on any inconsistency — revocation/version switches apply on the very next check with no caching. Transitions are atomic with content-free audit events (`skill_capability_granted`/`_revoked`); broken chains/failing sinks roll back grant state. Granting executes nothing and modifies no package/pointer/quarantine state. CLI default policy denies (operator supplies `--policy`); no execution/T2/built-ins/API work.
+
+**Tests:** `tests/test_skill_grants.py` (9 tests) covers triple-intersection semantics, empty-intersection and all denied capability classes (reserved/wildcard/unknown/duplicate), policy default-deny for grant and revoke, wrong-principal emptiness, expiry boundary (valid at expiry-1ms, empty at expiry), immediate revocation, version-switch non-inheritance + re-grant, inactive/executable denial, package/pointer/file immutability across granting, restart persistence, lifecycle/no-delete triggers with sentinel-free audit payloads, failing-sink/broken-chain rollback, 0020→head migration, and CLI grant/effective/revoke privacy (default-policy denial then allowed with an explicit policy file).
+
+**Verify (local):** focused `tests/test_skill_grants.py` → **9 passed**; full `pytest -q` → **602 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 155 files; `mypy src` → 89 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0021 + grants module asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M4:** T2 evaluation for executable trust, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M4 second slice: declarative activation pointers)
 
 **Status:** implementation complete and locally verified; hosted result appended after push
