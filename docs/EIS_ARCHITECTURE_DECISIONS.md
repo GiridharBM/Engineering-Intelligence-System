@@ -75,6 +75,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-062 | Local-only FTS5 incident index with safe query grammar | Accepted |
 | ADR-063 | Persisted deterministic ECS scores from recorded facts only | Accepted |
 | ADR-064 | Local lexical/structured retrieval: RRF fusion, ECS rerank, counted applicability exclusions | Accepted |
+| ADR-065 | Evidence-backed reuse assessment: persisted, hypothesis-only, fail-closed on unusable profiles | Accepted |
 
 ---
 
@@ -914,6 +915,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Output is metadata only (IDs, state, project, signature hash, timestamps, source ranks, RRF/text scores, full ECS breakdown) — no incident text, queries, roots or dependency values; queries are never persisted/audited/logged. Empty results are valid and no candidate is labelled a recommended fix. CLI: `eis knowledge retrieve`.
 
 **Consequences.** Retrieval ranking is reproducible from recorded facts and respects the documented pipeline order, with the honest limitation that hard applicability currently keys off context-bound score assertions (incident stack fields do not exist yet) — candidates without such scores are counted exclusions, not silent drops or inferred passes. Reuse assessment, PAM and Obsidian remain later slices. M3 is not complete.
+
+---
+
+## ADR-065 — Evidence-backed reuse assessment: persisted, hypothesis-only, fail-closed on unusable profiles
+
+**Status:** Accepted 2026-11-27.
+
+**Context.** Memory §6 requires a ReuseAssessment comparing source and target across language, framework, dependencies, architecture, environment, error signature and fix preconditions, with concrete differences and required verification, never inheriting the source's verified state. Today's persisted evidence is asymmetric: project profiles carry primary language/framework/build-system detections and validated dependency names/versions, while incidents carry no stack fields and no snapshot link — so several §6 dimensions cannot be evidenced from stored facts and must not be inferred from incident prose.
+
+**Decision.**
+- Persist assessments (migration `0017_reuse_assessments`): append-only rows bind incident ID, source/target project and profile IDs, both context hashes, verdict, comparable/difference counts, per-dimension outcomes and provenance-linked differences (JSON), the source solution SHA-256 (never its text), incident state at assessment, assessment version `reuse-assess-v1`, and a facts hash. Unique `(incident_id, facts_hash)` makes identical inputs idempotent; changed inputs/rules create a new version. Writes are atomic with a content-free `knowledge_reuse_assessed` audit event; assessments are trigger-immutable.
+- Comparable dimensions are exactly five, each decided only when both sides carry evidence: primary language, primary framework, framework major (leading integer of the matching dependency version), primary build system, and dependency sets (missing-name summaries capped at five per side). Everything else — runtime versions, architecture, environment, fix preconditions — is `unknown` in this slice because no persisted evidence supports it; such dimensions are reported as unknown, never invented.
+- Verdicts: fewer than three comparable dimensions → `insufficient_evidence`; zero differences → `applicable`; one or two → `partially_applicable`; three or more → `not_applicable`. Every verdict is a hypothesis (`solution_status=hypothesis`, required new verification): the solution is hashed only, never executed, and the target/incident verification state never changes.
+- Provenance is fail-closed: each side resolves from a current, complete (non-partial, non-truncated) profile — by explicit profile ID or the project's current profile — or from strictly validated explicit tokens. Missing (`profile_not_found`), stale (`profile_stale`) and partial (`profile_partial`) profiles abort with content-free codes and write nothing. Root paths and model-derived authority are never accepted.
+- CLI `eis knowledge incident assess|assessments` is summary-first: verdict, counts, profile IDs, per-dimension outcomes and evidence-linked differences (tokens/names/versions from profiles), never incident or solution text (text stays behind the existing `incident show --text` path).
+
+**Consequences.** Assessments stored today are reproducible explanations of exactly which profile evidence differed, and cannot overclaim beyond it. Direct stack/precondition dimensions await incident stack fields or evidence records in later slices. M3 is not complete: PAM and Obsidian remain.
 
 ---
 

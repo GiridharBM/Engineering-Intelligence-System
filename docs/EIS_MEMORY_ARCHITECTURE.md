@@ -154,6 +154,8 @@ When reusing knowledge from A in B, EIS produces an adaptation record:
 
 Output is a `ReuseAssessment` with `applicable | partially_applicable | not_applicable | insufficient_evidence`, a difference list and required verification. "Partially applicable" requires an adapted proposal and new verification; it never inherits the source's verified state.
 
+**Implemented subset (ADR-065).** Persisted assessments (`reuse_assessments`, migration 0017) compare five evidence-backed dimensions only — primary language, primary framework, framework major (matching dependency version), primary build system, dependency sets — each `match|differ|unknown` with profile-ID evidence links. Runtime/architecture/environment/precondition dimensions stay `unknown` until persisted evidence exists. Fewer than three comparable dimensions yields `insufficient_evidence`; verdicts are 0 differences → `applicable`, 1–2 → `partially_applicable`, ≥3 → `not_applicable`, always labelled hypothesis requiring new verification. Missing/stale/partial profiles fail closed.
+
 ## 7. PAM Retrieval Adapter
 
 PAM remains independent (ADR-012). EIS defines the contract; PAM may implement it in a separate, approved task.

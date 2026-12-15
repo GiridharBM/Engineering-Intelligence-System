@@ -70,6 +70,13 @@ from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
 from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.retrieval import RetrievalTarget, derive_target_from_profile, retrieve_incidents
+from eis.core.reuse import (
+    ReuseAssessmentRecord,
+    SideContext,
+    assess_reuse,
+    resolve_side,
+    side_from_explicit,
+)
 from eis.core.runtime import (
     PlanRecord,
     PlanStepRecord,
@@ -1389,6 +1396,131 @@ def knowledge_retrieve(
         )
     if not result.hits:
         typer.echo("results=0")
+
+
+def _echo_assessment(assessment: ReuseAssessmentRecord) -> None:
+    typer.echo(
+        f"assessment_id={assessment.assessment_id} incident_id={assessment.incident_id} "
+        f"verdict={assessment.verdict} comparable={assessment.comparable_count} "
+        f"differences={assessment.difference_count} "
+        f"source_profile_id={assessment.source_profile_id or 'none'} "
+        f"target_profile_id={assessment.target_profile_id or 'none'} "
+        f"solution_status=hypothesis requires_new_verification=true "
+        f"assessment_version={assessment.assessment_version} "
+        f"facts_hash={assessment.facts_hash} created_at_ms={assessment.created_at_ms}"
+    )
+    for dimension in assessment.dimensions:
+        typer.echo(
+            f"dimension={dimension.dimension} outcome={dimension.outcome} "
+            f"source={dimension.source_value or 'none'} "
+            f"target={dimension.target_value or 'none'}"
+        )
+
+
+def _parse_dependency_tokens(raw: str | None) -> tuple[tuple[str, str | None], ...]:
+    if raw is None:
+        return ()
+    items = [item.strip() for item in raw.split(",") if item.strip()]
+    if len(items) > 20:
+        raise IncidentError("invalid_target_context")
+    parsed: list[tuple[str, str | None]] = []
+    for item in items:
+        name, separator, version = item.partition("==")
+        parsed.append((name.strip(), version.strip() or None if separator else None))
+    return tuple(parsed)
+
+
+def _explicit_side(
+    *,
+    language: str | None,
+    framework: str | None,
+    framework_major: int | None,
+    build_system: str | None,
+    dependencies: str | None,
+) -> SideContext:
+    return side_from_explicit(
+        language=language,
+        framework=framework,
+        framework_major=framework_major,
+        build_system=build_system,
+        dependencies=_parse_dependency_tokens(dependencies),
+    )
+
+
+@incident_app.command("assess")
+def knowledge_incident_assess(
+    incident_id: str = typer.Argument(...),
+    source_project: str | None = typer.Option(None, "--source-project"),
+    source_profile_id: str | None = typer.Option(None, "--source-profile-id"),
+    source_stack: str | None = typer.Option(None, "--source-stack"),
+    source_framework: str | None = typer.Option(None, "--source-framework"),
+    source_framework_major: int | None = typer.Option(None, "--source-framework-major"),
+    source_build: str | None = typer.Option(None, "--source-build"),
+    source_dependencies: str | None = typer.Option(None, "--source-dependencies"),
+    target_project: str | None = typer.Option(None, "--target-project"),
+    target_profile_id: str | None = typer.Option(None, "--target-profile-id"),
+    target_stack: str | None = typer.Option(None, "--target-stack"),
+    target_framework: str | None = typer.Option(None, "--target-framework"),
+    target_framework_major: int | None = typer.Option(None, "--target-framework-major"),
+    target_build: str | None = typer.Option(None, "--target-build"),
+    target_dependencies: str | None = typer.Option(None, "--target-dependencies"),
+) -> None:
+    """Assess reuse of an incident solution in a target context (hypothesis only)."""
+    try:
+        store = _incident_store()
+        incident = store.get_incident(incident_id)
+        scans = _scan_store()
+        source = resolve_side(
+            scans,
+            project_id=source_project or incident.project_id,
+            profile_id=source_profile_id,
+            explicit=_explicit_side(
+                language=source_stack,
+                framework=source_framework,
+                framework_major=source_framework_major,
+                build_system=source_build,
+                dependencies=source_dependencies,
+            ),
+            actor="user",
+        )
+        target = resolve_side(
+            scans,
+            project_id=target_project,
+            profile_id=target_profile_id,
+            explicit=_explicit_side(
+                language=target_stack,
+                framework=target_framework,
+                framework_major=target_framework_major,
+                build_system=target_build,
+                dependencies=target_dependencies,
+            ),
+            actor="user",
+        )
+        assessment = assess_reuse(
+            store, scans, incident_id, source=source, target=target, actor="user"
+        )
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("knowledge_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_assessment(assessment)
+
+
+@incident_app.command("assessments")
+def knowledge_incident_assessments(
+    incident_id: str = typer.Argument(...),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """List persisted reuse assessments newest-first without incident text."""
+    try:
+        assessments = _incident_store().list_assessments(incident_id, limit=limit)
+    except IncidentError as exc:
+        typer.echo(f"knowledge_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for assessment in assessments:
+        _echo_assessment(assessment)
 
 
 @task_app.command("submit")

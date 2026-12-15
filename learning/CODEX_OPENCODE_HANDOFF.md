@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 fifth slice: evidence-based reuse assessment)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read EIS_MEMORY_ARCHITECTURE.md §§5–6, ADR-061–064, incident/FTS/ECS/retrieval contracts, and the M2 profile schema. Evidence mapping: profiles persist primary language/framework/build-system detections (name+rule) and validated dependency name/version pairs; incidents persist no stack/version/snapshot fields, so runtime/architecture/environment/fix-precondition dimensions have no evidence on either side and stay `unknown` — never inferred from prose. Decision (ADR-065): persist assessments (migration `0017_reuse_assessments`, append-only, atomic content-free audit, unique `(incident_id, facts_hash)` idempotency, trigger-immutable history). Five comparable dimensions (language, framework, framework major from matching dependency version, build system, dependency sets with capped missing-name summaries); verdicts: <3 comparable → `insufficient_evidence`, 0 differences → `applicable`, 1–2 → `partially_applicable`, ≥3 → `not_applicable`. Every verdict is labelled hypothesis requiring new verification; the solution is stored only as SHA-256, never executed/printed and incident verification state never changes. Provenance fails closed: each side needs a current, complete profile (explicit ID or project's current) or strictly validated explicit tokens; missing → `profile_not_found`, stale → `profile_stale`, partial/truncated → `profile_partial`, writing nothing. CLI `eis knowledge incident assess|assessments` is summary-first (verdict, counts, profile IDs, dimension outcomes, evidence-linked differences). No PAM/Obsidian/API/provider/background work; no migration beyond 0017.
+
+**Tests:** `tests/test_reuse_assessment.py` (9 tests) covers matching profiles → applicable hypothesis (solution hash bound, state/verifications unchanged), differing profiles → not_applicable with profile-linked evidence on every difference, partially_applicable (1 difference), insufficient_evidence with only language comparable and zero invented differences, framework-major pure comparison, missing/stale/partial profile fail-closed codes, idempotency + new-version-on-changed-evidence + restart persistence + append-only triggers, audit atomicity (failing sink/broken chain write nothing), 0016→head migration, and CLI privacy (sentinel/root absent from output/audit/raw rows, hypothesis labelling).
+
+**Verify (local):** focused `tests/test_reuse_assessment.py` → **9 passed**; full `pytest -q` → **553 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 140 files; `mypy src` → 79 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0017 + reuse module asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** PAM adapter, Obsidian projection; evidence-table provenance upgrades and incident stack fields for direct applicability/precondition dimensions. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M3 fourth slice: local RRF retrieval with ECS rerank)
 
 **Status:** implementation complete and locally verified; hosted result appended after push
