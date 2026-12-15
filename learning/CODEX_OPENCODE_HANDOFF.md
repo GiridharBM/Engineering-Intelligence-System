@@ -1245,6 +1245,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 ---
 
+## 2026-11-27 — OpenCode (M3 first slice: incident knowledge foundation)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the M3 roadmap/acceptance, migrations 0011–0013 and current storage/audit patterns, M2 scan/profile boundaries, the aspirational §6 knowledge schema, and privacy/security docs (repo-root AGENTS.md is absent; instructions came from the session prompt/handoff). Added migration `0014_incident_knowledge` only (no old migration edited), `eis.core.incidents` (contracts + normalization/signatures), `eis.storage.incidents` (durable store), and CLI `eis knowledge incident add|show|list|verify`. Classification contract: metadata (IDs, registered project ID, state, versions, hashes, timestamps, creator/verifier, lengths/presence) is safe for audit payloads and default CLI output; normalized incident text (title/symptoms/error/root cause/solution) is private local data stored only in SQLite, never audited, never default-printed (`show --text` opt-in only), never sent to a provider in this slice, and treated as untrusted/never executed. Normalization `incident-norm-v1`: NFC, CRLF/CR→LF, per-line trailing-space strip, 3+ newline collapse, outer blank trim; control/DEL/lone-surrogate/oversized/empty inputs rejected with content-free codes. Signature `incident-sig-v1` covers normalized title/symptom/error + error code only (not fix text); stored versions ride each row and unknown versions fail closed. Provenance: creator + timestamps preserved; capture requires a registered project ID when bound (never root paths) and always starts `hypothesised`; `verified` only via an appended verification row in the same audit transaction — `test_run`/`execution` require a 64-hex evidence hash, `manual_review` records the verifier. Project removal keeps incidents readable with their project-ID provenance. Writes are atomic with content-free chained audit events; broken chain/failing sink rolls back. No FTS/ECS/RRF/reuse/PAM/Obsidian/retrieval/provider/network work in this slice.
+
+**Tests:** `tests/test_incidents.py` (12 tests) covers Unicode/whitespace/line-ending normalization fixtures, signature stability across formatting and independence from solution text, malformed/oversized/control-char rejection with content-free errors, registered-project capture rejection and no-root storage, verified-without-evidence rejection for run-based methods, manual-review verification, signature-version fail-closed + tamper detection, audit payload sentinel absence + failing-sink/broken-chain rollback, project-removal retention + restart persistence, content-immutable/append-only triggers, 0013→head migration preserving roots, and CLI summary-first privacy (`--text` opt-in, no roots/sentinels by default).
+
+**Verify (local):** focused `tests/test_incidents.py` → **12 passed**; full `pytest -q` → **515 passed, 10 skipped** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke); `ruff check .` → All checks passed; `ruff format --check .` → 130 files; `mypy src` → 73 files, 0 issues; `privacy: ok`; `pip-audit` → no known vulnerabilities (local `eis` skipped as not on PyPI); `uv lock --check` exit 0; `uv build` + `verify_wheel.py` pass (migration 0014 + new modules asserted); Markdown links 44 files / 305 links / 0 broken.
+
+**Remaining M3:** FTS5 index+triggers, ECS scoring, RRF/applicability retrieval, reuse assessment, PAM adapter, Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+**Hosted result (appended after push):** pending.
+
+---
+
 ## 2026-11-27 — OpenCode (M2 tenth slice: hosted nightly NFR-01 benchmark)
 
 **Status:** implementation complete and locally verified; hosted result appended after push

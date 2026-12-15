@@ -151,13 +151,15 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Tasks.** Incident/root cause/solution schemas; normalization and signature versioning; FTS5 index and sync triggers; ECS scoring; retrieval pipeline with RRF and applicability filters; reuse assessment; PAM adapter (HTTP contract + null adapter); Obsidian projection with drift detection; knowledge CLI/API.
 
-**Deliverables.** `eis knowledge search`, incident capture/verify, reuse assessment, PAM adapter, Obsidian export.
+**Deliverables.** `eis knowledge incident add|show|list|verify`, `eis knowledge search`, reuse assessment, PAM adapter, Obsidian export.
 
 **Tests.** Signature normalization fixtures; retrieval Recall@5 on synthetic set; ECS invariants; verified-without-run rejection; PAM timeout/circuit breaker; Obsidian scope/drift; deletion completeness.
 
 **Security.** Untrusted content enveloped; no secrets in FTS; C2 not sent to cloud without consent; PAM read-only.
 
 **Acceptance.** Given a target failure and a synthetic source incident, EIS returns the source incident in the top 3, states three concrete differences, and labels the reused fix as a hypothesis requiring verification.
+
+**First slice implemented (2026-11-27).** Migration `0014_incident_knowledge` + `eis.core.incidents`/`eis.storage.incidents`: classified, bounded incident records (registered project ID only, never root paths) with deterministic `incident-norm-v1` normalization (Unicode NFC, line endings, whitespace) and `incident-sig-v1` signatures over signal fields only, versioned so historical rows coexist. Capture always starts `hypothesised`; `verified` requires an appended verification row (`manual_review`, or `test_run`/`execution` with an evidence hash) recorded atomically with content-free audit events. CLI `eis knowledge incident add|show|list|verify` is summary-first (text only with explicit `show --text`). No FTS/ECS/PAM/Obsidian/retrieval yet. **M3 remains in progress:** FTS retrieval, ECS scoring, RRF/applicability retrieval, reuse assessment, PAM adapter and Obsidian projection remain.
 
 ---
 
