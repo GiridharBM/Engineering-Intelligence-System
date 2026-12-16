@@ -1257,7 +1257,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** execution recording and built-in declarative skills; separately gated executable activation/invocation. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** pending.
+**Hosted result (feature commit `3e391c2`):** run `49778139849` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed. The `T2 Linux container (real backend)` job (`conclusion=success`) ran `Verify real Linux T2 protections` and the new `Verify real Linux T2 skill evaluation` step successfully on a real Ubuntu runner with the digest-pinned Alpine image, proving the hosted real-backend evaluation test passed. No `.env`, credential, live provider/AWS call or cloud resource was used beyond the existing digest-pinned image pull. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
