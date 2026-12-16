@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import sqlite3
@@ -11,7 +12,17 @@ import time
 import uuid
 from typing import Literal, cast
 
+from eis.core.approvals import (
+    ApprovalError,
+    skill_activation_digest_from_record,
+)
 from eis.core.incidents import IncidentError
+from eis.core.skill_activation import (
+    SkillActivationError,
+)
+from eis.core.skill_activation import (
+    grant_state_sha256 as canonical_grant_state_sha256,
+)
 from eis.core.skill_evaluation import (
     REASON_CODES,
     EvaluationDraft,
@@ -521,6 +532,246 @@ class SkillPackageStore:
     def require_audit_intact(self) -> None:
         """Fail closed before starting an evaluation when the chain is broken."""
         self._chain.require_intact()
+
+    def grant_state_sha256(self, *, skill_name: str, package_hash: str) -> str:
+        """Hash all grant rows bound to one skill package (empty when none exist)."""
+        if not isinstance(skill_name, str) or not re.fullmatch(
+            r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name
+        ):
+            raise IncidentError("invalid_identifier")
+        if not isinstance(package_hash, str) or not _HASH_RE.fullmatch(package_hash):
+            raise IncidentError("invalid_identifier")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, skill_name, package_id, package_hash, version, principal,
+                       capabilities_json, status, expires_at, policy_version,
+                       policy_hash, created_at, updated_at, revoked_at
+                FROM skill_grants
+                WHERE skill_name = ? AND package_hash = ?
+                ORDER BY id
+                """,
+                (skill_name, package_hash),
+            ).fetchall()
+        return canonical_grant_state_sha256([dict(row) for row in rows])
+
+    def activate_executable_with_approval(
+        self,
+        *,
+        approval_id: str,
+        confirmed_digest: str,
+        package_id: str,
+        package_hash: str,
+        skill_name: str,
+        version: str,
+        evaluation_id: str,
+        actor: str = "user",
+    ) -> ActiveVersionRecord:
+        """Atomically consume an approved A5 gate and activate the executable pointer."""
+        from eis.storage.approvals import _from_row
+
+        if not re.fullmatch(r"^apr_[0-9a-f]{32}$", approval_id):
+            raise SkillActivationError("approval_not_found")
+        if not _HASH_RE.fullmatch(confirmed_digest):
+            raise SkillActivationError("approval_digest_mismatch")
+        if (
+            not _PACKAGE_ID_RE.fullmatch(package_id)
+            or not _HASH_RE.fullmatch(package_hash)
+            or not re.fullmatch(r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name)
+            or not re.fullmatch(r"^\d+\.\d+\.\d+$", version)
+            or not 1 <= len(evaluation_id) <= 128
+        ):
+            raise SkillActivationError("invalid_identifier")
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                row = connection.execute(
+                    "SELECT * FROM approvals WHERE id = ?", (approval_id,)
+                ).fetchone()
+                if row is None:
+                    raise SkillActivationError("approval_not_found")
+                record = _from_row(row)
+                if record.action != "skill.install" or record.risk_class != "A5":
+                    raise SkillActivationError("approval_action_invalid")
+                if record.status != "approved":
+                    status_code = {
+                        "pending": "approval_not_approved",
+                        "rejected": "approval_rejected",
+                        "revoked": "approval_revoked",
+                        "expired": "approval_expired",
+                        "consumed": "approval_already_consumed",
+                    }.get(record.status, "approval_not_approved")
+                    raise SkillActivationError(status_code)
+                if record.expires_at_ms <= now:
+                    raise SkillActivationError("approval_expired")
+                try:
+                    expected_digest = skill_activation_digest_from_record(record)
+                except ApprovalError:
+                    raise SkillActivationError("stored_approval_binding_invalid") from None
+                if not hmac.compare_digest(
+                    record.request_digest, expected_digest
+                ) or not hmac.compare_digest(record.request_digest, confirmed_digest):
+                    raise SkillActivationError("approval_digest_mismatch")
+                if (
+                    record.skill_package_id != package_id
+                    or record.skill_package_hash != package_hash
+                    or record.skill_name != skill_name
+                    or record.skill_version != version
+                    or record.evaluation_id != evaluation_id
+                ):
+                    raise SkillActivationError("stored_approval_binding_invalid")
+                package = connection.execute(
+                    "SELECT * FROM skill_packages WHERE id = ?", (package_id,)
+                ).fetchone()
+                requested_json = json.dumps(
+                    {"capabilities": sorted(record.requested_capabilities)},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                if (
+                    package is None
+                    or str(package["package_hash"]) != package_hash
+                    or str(package["name"]) != skill_name
+                    or str(package["version"]) != version
+                    or str(package["trust_class"]) != "quarantined-executable"
+                    or str(package["status"]) != "quarantined"
+                    or str(package["capabilities_json"]) != requested_json
+                ):
+                    raise SkillActivationError("approval_package_changed")
+                evaluation = connection.execute(
+                    "SELECT * FROM skill_evaluations WHERE id = ?", (evaluation_id,)
+                ).fetchone()
+                if (
+                    evaluation is None
+                    or str(evaluation["package_id"]) != package_id
+                    or str(evaluation["package_hash"]) != package_hash
+                    or str(evaluation["skill_name"]) != skill_name
+                    or str(evaluation["version"]) != version
+                    or str(evaluation["entrypoint_sha256"]) != record.entrypoint_sha256
+                    or str(evaluation["harness_version"]) != record.harness_version
+                    or str(evaluation["validator_version"]) != record.validator_version
+                    or str(evaluation["image_digest"]) != record.image_digest
+                    or str(evaluation["seccomp_profile_hash"]) != record.seccomp_profile_hash
+                    or str(evaluation["sandbox_profile_version"]) != record.sandbox_profile_version
+                    or str(evaluation["result"]) != "passed"
+                    or evaluation["reason_code"] is not None
+                    or bool(evaluation["timed_out"])
+                    or bool(evaluation["truncated"])
+                ):
+                    raise SkillActivationError("approval_evaluation_changed")
+                grants = connection.execute(
+                    """
+                    SELECT id, skill_name, package_id, package_hash, version, principal,
+                           capabilities_json, status, expires_at, policy_version,
+                           policy_hash, created_at, updated_at, revoked_at
+                    FROM skill_grants
+                    WHERE skill_name = ? AND package_hash = ?
+                    ORDER BY id
+                    """,
+                    (skill_name, package_hash),
+                ).fetchall()
+                if not hmac.compare_digest(
+                    record.grant_state_sha256 or "",
+                    canonical_grant_state_sha256([dict(item) for item in grants]),
+                ):
+                    raise SkillActivationError("approval_grant_changed")
+                cursor = connection.execute(
+                    "UPDATE approvals SET status = 'consumed', consumed_at = ? "
+                    "WHERE id = ? AND status = 'approved'",
+                    (now, approval_id),
+                )
+                if cursor.rowcount != 1:
+                    raise SkillActivationError("approval_state_changed")
+                existing = connection.execute(
+                    "SELECT * FROM skill_active_versions WHERE skill_name = ?",
+                    (skill_name,),
+                ).fetchone()
+                if existing is None:
+                    action = "activated"
+                    connection.execute(
+                        """
+                        INSERT INTO skill_active_versions
+                            (skill_name, package_id, package_hash, version, status,
+                             created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 'active', ?, ?)
+                        """,
+                        (skill_name, package_id, package_hash, version, now, now),
+                    )
+                else:
+                    same_active = (
+                        str(existing["status"]) == "active"
+                        and str(existing["package_id"]) == package_id
+                        and str(existing["package_hash"]) == package_hash
+                        and str(existing["version"]) == version
+                    )
+                    action = (
+                        "activated"
+                        if same_active or str(existing["status"]) != "active"
+                        else "switched"
+                    )
+                    connection.execute(
+                        """
+                        UPDATE skill_active_versions
+                        SET package_id = ?, package_hash = ?, version = ?,
+                            status = 'active', updated_at = ?
+                        WHERE skill_name = ?
+                        """,
+                        (package_id, package_hash, version, now, skill_name),
+                    )
+                self._chain.append_in(
+                    connection,
+                    event_type="approval_consumed",
+                    actor=actor,
+                    subject_type="approval",
+                    subject_id=approval_id,
+                    decision="consume",
+                    occurred_at_ms=now,
+                    payload={
+                        "approval_id": approval_id,
+                        "request_digest": record.request_digest,
+                        "resource": record.resource,
+                        "action": "skill.install",
+                        "risk_class": "A5",
+                        "package_id": package_id,
+                        "package_hash": package_hash,
+                        "skill_name": skill_name,
+                        "version": version,
+                        "evaluation_id": evaluation_id,
+                        "image_digest": record.image_digest,
+                        "seccomp_profile_hash": record.seccomp_profile_hash,
+                    },
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type=(
+                        "skill_version_activated"
+                        if action == "activated"
+                        else "skill_version_switched"
+                    ),
+                    actor=actor,
+                    subject_type="skill",
+                    subject_id=skill_name,
+                    decision=action,
+                    occurred_at_ms=now,
+                    payload={
+                        "action": action,
+                        "approval_id": approval_id,
+                        "package_hash": package_hash,
+                        "package_id": package_id,
+                        "risk_class": "A5",
+                        "skill_name": skill_name,
+                        "version": version,
+                    },
+                )
+        except SkillActivationError:
+            raise
+        except sqlite3.IntegrityError:
+            raise SkillActivationError("activation_write_failed") from None
+        pointer = self.get_active_pointer(skill_name)
+        if pointer is None:
+            raise SkillActivationError("activation_write_failed")
+        return pointer
 
     def get_evaluation_for_binding(
         self,
