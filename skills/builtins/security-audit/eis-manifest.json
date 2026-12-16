@@ -1,0 +1,6 @@
+{
+  "manifest_version": "eis-skill-manifest-v1",
+  "name": "security-audit",
+  "version": "1.0.0",
+  "capabilities": []
+}

@@ -41,6 +41,7 @@ from eis.core.audit_anchor import (
 )
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.consent import ConsentGate
 from eis.core.ecs import (
     IncidentScoreRecord,
@@ -106,6 +107,7 @@ from eis.core.skill_grants import (
     grant_skill_capabilities,
     revoke_skill_grant,
 )
+from eis.core.skill_invocations import SkillInvocationRecord
 from eis.core.skill_packages import (
     ActiveVersionRecord,
     SkillPackageError,
@@ -571,6 +573,22 @@ def _task_summary(task: TaskRecord) -> str:
         f"finish_reason={task.finish_reason or 'none'} "
         f"completions={task.usage.get('completions', 0)} "
         f"tool_calls={task.usage.get('tool_calls', 0)}"
+    )
+
+
+def _invocation_summary(record: SkillInvocationRecord) -> str:
+    return (
+        f"invocation_id={record.invocation_id} task_id={record.task_id} "
+        f"session_id={record.session_id} skill_id={record.skill_id} "
+        f"skill_name={record.skill_name} version={record.version} "
+        f"package_hash={record.package_hash} status={record.status} "
+        f"reason_code={record.reason_code or 'none'} "
+        f"effective_capability_hash={record.effective_capability_hash} "
+        f"input_sha256={record.input_sha256} input_bytes={record.input_bytes} "
+        f"output_sha256={record.output_sha256 or 'none'} "
+        f"output_bytes={record.output_bytes} "
+        f"started_at_ms={record.started_at_ms} "
+        f"ended_at_ms={record.ended_at_ms if record.ended_at_ms is not None else 'none'}"
     )
 
 
@@ -1779,6 +1797,39 @@ def _echo_skill_package(record: SkillPackageRecord) -> None:
         typer.echo(f"stage={stage.stage} status={stage.status} code={stage.code or 'none'}")
 
 
+@skill_app.command("builtins")
+def skill_builtins() -> None:
+    """List pinned declarative built-in skills (safe metadata only)."""
+    try:
+        catalog = load_builtin_catalog()
+    except BuiltinSkillError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for skill in catalog:
+        typer.echo(
+            f"skill_id={skill.skill_id} name={skill.name} version={skill.version} "
+            f"package_hash={skill.package_hash} capabilities="
+            f"{','.join(skill.capabilities) or 'none'}"
+        )
+
+
+@skill_app.command("invocations")
+def skill_invocations(
+    task_id: str | None = typer.Option(None, "--task", help="Filter by task ID."),
+    limit: int = typer.Option(100, min=1, max=100),
+) -> None:
+    """List skill invocation records newest-first (hashes/counts only)."""
+    try:
+        records = _session_store().list_invocations(task_id=task_id, limit=limit)
+    except RuntimeStateError as exc:
+        typer.echo(f"skill_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for record in records:
+        typer.echo(_invocation_summary(record))
+    if not records:
+        typer.echo("results=0")
+
+
 @skill_app.command("validate")
 def skill_validate(
     package: Path = typer.Argument(..., help="Local skill package ZIP to quarantine."),  # noqa: B008
@@ -2096,6 +2147,9 @@ def task_submit(
         None, exists=True, dir_okay=False, resolve_path=True
     ),
     principal: str = typer.Option("agent:eis.primary"),
+    skill: str | None = typer.Option(
+        None, "--skill", help="Pinned built-in declarative skill name (guidance only)."
+    ),
     show_proposal: bool = typer.Option(
         False,
         help="Print the final model-generated answer or plan preview when available.",
@@ -2104,7 +2158,12 @@ def task_submit(
     """Run a bounded task loop; proposed writes stop for explicit approval."""
     try:
         runtime = _session_runtime(policy_file)
-        outcome = asyncio.run(runtime.submit_task(session_id, goal, principal=principal))
+        outcome = asyncio.run(
+            runtime.submit_task(session_id, goal, principal=principal, skill=skill)
+        )
+    except BuiltinSkillError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
     except (
         ConfigurationError,
         PolicyError,
@@ -2114,6 +2173,8 @@ def task_submit(
         typer.echo(f"task_error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(_task_summary(outcome.task))
+    if outcome.skill_invocation is not None:
+        typer.echo(_invocation_summary(outcome.skill_invocation))
     if outcome.approval_id is not None:
         typer.echo(
             f"approval_required approval_id={outcome.approval_id} digest={outcome.approval_digest}"
@@ -2138,11 +2199,15 @@ def task_cancel(
 ) -> None:
     """Cancel unexecuted task/plan/steps; never undo successful writes."""
     try:
+        store = _session_store()
         outcome = _session_runtime(policy_file).cancel_task(task_id, actor="cli")
+        invocation = store.get_invocation_for_task(task_id)
     except (PolicyError, RuntimeStateError, AuditIntegrityError) as exc:
         typer.echo(f"task_error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(_task_summary(outcome.task))
+    if invocation is not None:
+        typer.echo(_invocation_summary(invocation))
     if outcome.plan is not None:
         typer.echo(_plan_summary(outcome.plan, outcome.steps))
 
@@ -2167,6 +2232,8 @@ def task_resume(
         typer.echo(f"task_error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(_task_summary(outcome.task))
+    if outcome.skill_invocation is not None:
+        typer.echo(_invocation_summary(outcome.skill_invocation))
     if outcome.task.state == "failed":
         raise typer.Exit(1)
 

@@ -124,6 +124,22 @@ class ValidationReport:
 
 
 @dataclass(frozen=True)
+class PackageValidation:
+    package_hash: str
+    name: str | None
+    version: str | None
+    trust_class: TrustClass
+    capabilities: tuple[str, ...]
+    entrypoint_present: bool
+    entrypoint: str | None
+    entry_names: tuple[str, ...]
+    entry_count: int
+    total_bytes: int
+    stages: tuple[StageResult, ...]
+    report_hash: str
+
+
+@dataclass(frozen=True)
 class SkillPackageDraft:
     package_hash: str
     name: str | None
@@ -322,6 +338,27 @@ def parse_skill_md(content: bytes) -> tuple[str | None, str | None]:
     return name, None
 
 
+def parse_skill_md_body(content: bytes) -> str | None:
+    """Return the trimmed instruction body after valid frontmatter, else None."""
+    _name, error = parse_skill_md(content)
+    if error is not None:
+        return None
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    end: int | None = None
+    for index, line in enumerate(lines[1:], start=1):
+        if line == "---":
+            end = index
+            break
+    if end is None:
+        return None
+    body = "\n".join(lines[end + 1 :]).strip()
+    return body or None
+
+
 def _parse_manifest(
     content: bytes,
 ) -> tuple[dict[str, object] | None, str | None]:
@@ -438,6 +475,152 @@ def _report_hash(
     return hashlib.sha256(canonical_json_bytes(document)).hexdigest()
 
 
+def _evaluate_package(
+    data: bytes,
+    package_hash: str,
+    entries: list[_ArchiveEntry],
+    archive_error: str | None,
+    total_bytes: int,
+    stage_v6: StageResult,
+) -> PackageValidation:
+    stage_v1 = _stage("V1-archive", archive_error is None, archive_error)
+
+    skill_name: str | None = None
+    skill_error: str | None = None
+    entry_names = {entry.name for entry in entries}
+    if archive_error is not None:
+        skill_error = "archive_invalid"
+    elif "SKILL.md" not in entry_names:
+        skill_error = "missing_skill_md"
+    else:
+        content = _read_entry(data, "SKILL.md", max_bytes=MAX_SKILL_MD_BYTES)
+        if content is None:
+            skill_error = "skill_md_too_large"
+        else:
+            skill_name, skill_error = parse_skill_md(content)
+    stage_v2 = _stage("V2-skill-md", skill_error is None, skill_error)
+
+    manifest: dict[str, object] | None = None
+    manifest_error: str | None = None
+    capabilities: tuple[str, ...] = ()
+    if archive_error is not None:
+        manifest_error = "archive_invalid"
+    elif "eis-manifest.json" not in entry_names:
+        manifest_error = "missing_manifest"
+    else:
+        content = _read_entry(data, "eis-manifest.json", max_bytes=MAX_SKILL_MD_BYTES)
+        if content is None:
+            manifest_error = "invalid_manifest"
+        else:
+            manifest, manifest_error = _parse_manifest(content)
+            if manifest is not None:
+                raw_caps = manifest["capabilities"]
+                capabilities = (
+                    tuple(sorted(str(item) for item in raw_caps))
+                    if isinstance(raw_caps, list)
+                    else ()
+                )
+    stage_v3 = _stage("V3-manifest", manifest_error is None, manifest_error)
+
+    capability_error = validate_capabilities(list(capabilities)) if manifest else None
+    if archive_error is not None:
+        capability_error = capability_error or "archive_invalid"
+    stage_v4 = _stage("V4-capabilities", capability_error is None, capability_error)
+
+    consistency_error: str | None = None
+    entrypoint_present = False
+    entrypoint_value: str | None = None
+    if manifest is None or skill_name is None:
+        consistency_error = "archive_invalid" if archive_error else "incomplete_inputs"
+    elif manifest.get("name") != skill_name:
+        consistency_error = "name_mismatch"
+    else:
+        entrypoint = manifest.get("entrypoint")
+        if entrypoint is not None:
+            entrypoint_present = True
+            if isinstance(entrypoint, str):
+                entrypoint_value = entrypoint
+            if entrypoint not in entry_names:
+                consistency_error = "missing_entrypoint"
+    stage_v5 = _stage("V5-consistency", consistency_error is None, consistency_error)
+
+    if (
+        archive_error is not None
+        or skill_error
+        or manifest_error
+        or capability_error
+        or consistency_error
+        or stage_v6.status == "fail"
+    ):
+        trust: TrustClass = "quarantined-invalid"
+    elif entrypoint_present:
+        trust = "quarantined-executable"
+    else:
+        trust = "quarantined-declarative"
+    manifest_name = manifest.get("name") if manifest else skill_name
+    manifest_version_value = manifest.get("version") if manifest else None
+    clean_name = manifest_name if isinstance(manifest_name, str) else None
+    clean_version = manifest_version_value if isinstance(manifest_version_value, str) else None
+    # V8 is evidenced by this row's persistence; it is included in the
+    # bound report and only observable if record_package succeeds.
+    stages_all = (
+        stage_v1,
+        stage_v2,
+        stage_v3,
+        stage_v4,
+        stage_v5,
+        stage_v6,
+        _stage("V7-trust", True),
+        _stage("V8-persist", True),
+        _stage("V9-report", True),
+    )
+    report_hash = _report_hash(
+        package_hash=package_hash,
+        trust=trust,
+        stages=stages_all,
+        name=clean_name,
+        version=clean_version,
+        capabilities=capabilities,
+    )
+    return PackageValidation(
+        package_hash=package_hash,
+        name=clean_name,
+        version=clean_version,
+        trust_class=trust,
+        capabilities=capabilities,
+        entrypoint_present=entrypoint_present,
+        entrypoint=entrypoint_value,
+        entry_names=tuple(entry.name for entry in entries),
+        entry_count=len(entries),
+        total_bytes=total_bytes,
+        stages=stages_all,
+        report_hash=report_hash,
+    )
+
+
+def validate_package_bytes(data: bytes) -> PackageValidation:
+    """Validate an in-memory package archive without extracting or persisting it."""
+    if len(data) > MAX_PACKAGE_BYTES:
+        raise SkillPackageError("package_too_large")
+    package_hash = hashlib.sha256(data).hexdigest()
+    entries, archive_error, total_bytes = _inspect_archive(data)
+    readable = archive_error is None
+    if readable:
+        for entry in entries:
+            if entry.is_dir:
+                continue
+            content = _read_entry(data, entry.name, max_bytes=MAX_ENTRY_BYTES)
+            if content is None or len(content) != entry.size:
+                readable = False
+                break
+    stage_v6 = _stage(
+        "V6-quarantine",
+        readable or not entries,
+        None if readable or not entries else "extraction_failed",
+    )
+    return _evaluate_package(data, package_hash, entries, archive_error, total_bytes, stage_v6)
+
+
 def quarantine_and_validate(
     package_path: Path,
     quarantine_base: Path,
@@ -461,8 +644,6 @@ def quarantine_and_validate(
     try:
         (dest / "package.zip").write_bytes(data)
         entries, archive_error, total_bytes = _inspect_archive(data)
-        stage_v1 = _stage("V1-archive", archive_error is None, archive_error)
-
         extracted = False
         if entries:
             extracted = _extract_safe_entries(data, entries, dest / "files")
@@ -471,112 +652,20 @@ def quarantine_and_validate(
             extracted or not entries,
             None if extracted or not entries else "extraction_failed",
         )
-
-        skill_name: str | None = None
-        skill_error: str | None = None
-        entry_names = {entry.name for entry in entries}
-        if archive_error is not None:
-            skill_error = "archive_invalid"
-        elif "SKILL.md" not in entry_names:
-            skill_error = "missing_skill_md"
-        else:
-            content = _read_entry(data, "SKILL.md", max_bytes=MAX_SKILL_MD_BYTES)
-            if content is None:
-                skill_error = "skill_md_too_large"
-            else:
-                skill_name, skill_error = parse_skill_md(content)
-        stage_v2 = _stage("V2-skill-md", skill_error is None, skill_error)
-
-        manifest: dict[str, object] | None = None
-        manifest_error: str | None = None
-        capabilities: tuple[str, ...] = ()
-        if archive_error is not None:
-            manifest_error = "archive_invalid"
-        elif "eis-manifest.json" not in entry_names:
-            manifest_error = "missing_manifest"
-        else:
-            content = _read_entry(data, "eis-manifest.json", max_bytes=MAX_SKILL_MD_BYTES)
-            if content is None:
-                manifest_error = "invalid_manifest"
-            else:
-                manifest, manifest_error = _parse_manifest(content)
-                if manifest is not None:
-                    raw_caps = manifest["capabilities"]
-                    capabilities = (
-                        tuple(sorted(str(item) for item in raw_caps))
-                        if isinstance(raw_caps, list)
-                        else ()
-                    )
-        stage_v3 = _stage("V3-manifest", manifest_error is None, manifest_error)
-
-        capability_error = validate_capabilities(list(capabilities)) if manifest else None
-        if archive_error is not None:
-            capability_error = capability_error or "archive_invalid"
-        stage_v4 = _stage("V4-capabilities", capability_error is None, capability_error)
-
-        consistency_error: str | None = None
-        entrypoint_present = False
-        if manifest is None or skill_name is None:
-            consistency_error = "archive_invalid" if archive_error else "incomplete_inputs"
-        elif manifest.get("name") != skill_name:
-            consistency_error = "name_mismatch"
-        else:
-            entrypoint = manifest.get("entrypoint")
-            if entrypoint is not None:
-                entrypoint_present = True
-                if entrypoint not in entry_names:
-                    consistency_error = "missing_entrypoint"
-        stage_v5 = _stage("V5-consistency", consistency_error is None, consistency_error)
-
-        if (
-            archive_error is not None
-            or skill_error
-            or manifest_error
-            or capability_error
-            or consistency_error
-            or stage_v6.status == "fail"
-        ):
-            trust: TrustClass = "quarantined-invalid"
-        elif entrypoint_present:
-            trust = "quarantined-executable"
-        else:
-            trust = "quarantined-declarative"
-        manifest_name = manifest.get("name") if manifest else skill_name
-        manifest_version_value = manifest.get("version") if manifest else None
-        clean_name = manifest_name if isinstance(manifest_name, str) else None
-        clean_version = manifest_version_value if isinstance(manifest_version_value, str) else None
-        # V8 is evidenced by this row's persistence; it is included in the
-        # bound report and only observable if record_package succeeds.
-        stages_all = (
-            stage_v1,
-            stage_v2,
-            stage_v3,
-            stage_v4,
-            stage_v5,
-            stage_v6,
-            _stage("V7-trust", True),
-            _stage("V8-persist", True),
-            _stage("V9-report", True),
-        )
-        report_hash = _report_hash(
-            package_hash=package_hash,
-            trust=trust,
-            stages=stages_all,
-            name=clean_name,
-            version=clean_version,
-            capabilities=capabilities,
+        validation = _evaluate_package(
+            data, package_hash, entries, archive_error, total_bytes, stage_v6
         )
         draft = SkillPackageDraft(
             package_hash=package_hash,
-            name=clean_name,
-            version=clean_version,
-            trust_class=trust,
+            name=validation.name,
+            version=validation.version,
+            trust_class=validation.trust_class,
             quarantine_relpath=relpath,
-            entry_count=len(entries),
-            total_bytes=total_bytes,
-            capabilities=capabilities,
-            stages=stages_all,
-            report_hash=report_hash,
+            entry_count=validation.entry_count,
+            total_bytes=validation.total_bytes,
+            capabilities=validation.capabilities,
+            stages=validation.stages,
+            report_hash=validation.report_hash,
         )
         record = store.record_package(draft, actor=actor)
         committed = True
@@ -584,15 +673,15 @@ def quarantine_and_validate(
             shutil.rmtree(dest, ignore_errors=True)
         report = ValidationReport(
             package_hash=package_hash,
-            trust_class=trust,
+            trust_class=validation.trust_class,
             name=draft.name,
             version=draft.version,
-            capabilities=capabilities,
-            entrypoint_present=entrypoint_present,
-            entry_count=len(entries),
-            total_bytes=total_bytes,
-            stages=stages_all,
-            report_hash=report_hash,
+            capabilities=validation.capabilities,
+            entrypoint_present=validation.entrypoint_present,
+            entry_count=validation.entry_count,
+            total_bytes=validation.total_bytes,
+            stages=validation.stages,
+            report_hash=validation.report_hash,
         )
         return record, report
     except BaseException:

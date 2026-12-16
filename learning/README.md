@@ -46,7 +46,7 @@ flowchart TD
 | 5 | [LLMs and the provider gateway](05-llms-and-ollama.md) | Inference, tokens, five provider protocols, durable consent/audit, tool-call authority | Gateway/consent/audit implemented; bounded plans, explicit recovery, task-bound human-approved writes and human-review continuation implemented; delegation planned |
 | 6 | [Retrieval, evidence and provenance](06-retrieval-evidence-provenance.md) | FTS5, ranking, fusion, evidence links, adaptation | Specified, not implemented |
 | 7 | [Security and privacy](07-security-and-privacy.md) | Deny-by-default, capabilities, approvals, path boundaries, redaction, audit, T1/T2 | M1 acceptance criteria verified; task-bound write approval path, explicit read-only recovery and real process-kill/resume tested; optional S3 anchor adapter mocked-tested; delegation (M5), later hardening and real external anchoring (operator) pending |
-| 8 | [Agent runtime and skills](08-agent-runtime-and-skills.md) | Turn loop, specialist roles, delegation, skill packages, controlled evolution | Specified, not implemented |
+| 8 | [Agent runtime and skills](08-agent-runtime-and-skills.md) | Turn loop, specialist roles, delegation, skill packages, controlled evolution | Runtime and M4 skill foundations implemented (packages, activation, grants, T2 evidence, pinned built-ins/invocations); delegation, executable-trust activation and evolution planned |
 | 9 | [Architecture map](09-architecture-map.md) | Components, processes, trust boundaries, where code lives | Mixed; labelled |
 | 10 | [Glossary](10-glossary.md) | Plain-language definitions of EIS terms | Reference |
 
