@@ -374,7 +374,7 @@ def test_restart_persistence_and_migration_upgrade(tmp_path: Path) -> None:
         engine.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0023_skill_invocations"
+            "0024_skill_approval_gate"
         )
         assert connection.execute("SELECT COUNT(*) FROM obsidian_projections").fetchone()[0] == 1
 

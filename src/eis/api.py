@@ -26,6 +26,7 @@ from eis.core.api_auth import load_or_create_token, token_matches
 from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.execution import ExecutionDenied, ExecutionGateway
+from eis.core.incidents import IncidentError
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_scans import (
@@ -39,6 +40,7 @@ from eis.core.project_scans import (
 from eis.core.project_tools import ReadOnlyProjectTools
 from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.runtime import RuntimeStateError, SessionTaskRuntime, TaskRecord
+from eis.core.skill_activation import SkillActivationError, approve_skill_activation_approval
 from eis.core.structured_logging import CorrelationLoggingMiddleware
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import PolicyEngine, PolicyError, load_default_policy, load_policy
@@ -51,6 +53,7 @@ from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
 from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
+from eis.storage.skills import SkillPackageStore
 
 
 class HealthResponse(BaseModel):
@@ -832,7 +835,7 @@ def create_app(
             summary=record.summary,
             expires_at_ms=record.expires_at_ms,
             request_digest=record.request_digest,
-            diff_text=record.diff_text,
+            diff_text=record.diff_text or "",
         )
 
     @app.post(
@@ -841,6 +844,54 @@ def create_app(
         dependencies=[Depends(authorize)],
     )
     def decide_approval(approval_id: str, payload: ApprovalDecision) -> ApprovalSummary:
+        configured = settings()
+        database = default_database(configured)
+        existing = ApprovalStore(database).get(approval_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="approval_not_found")
+        if existing.action == "skill.install":
+            try:
+                approvals = ApprovalStore(database)
+                if payload.decision == "approve":
+                    policy_path = os.environ.get("EIS_POLICY_FILE")
+                    selected_policy = (
+                        load_policy(Path(policy_path)) if policy_path else load_default_policy()
+                    )
+                    engine = PolicyEngine(selected_policy)
+                    service = PolicyService(engine, SqlitePolicyDecisionSink(database))
+                    updated = approve_skill_activation_approval(
+                        SkillPackageStore(database),
+                        approvals,
+                        service,
+                        engine,
+                        approval_id,
+                        payload.digest,
+                        reason=payload.note,
+                    )
+                else:
+                    updated = approvals.decide(
+                        approval_id,
+                        grant=False,
+                        confirmed_digest=payload.digest,
+                        reason=payload.note,
+                    )
+            except (
+                SkillActivationError,
+                ApprovalError,
+                PolicyError,
+                IncidentError,
+                AuditIntegrityError,
+            ) as exc:
+                raise HTTPException(status_code=409, detail="approval_decision_rejected") from exc
+            return ApprovalSummary(
+                approval_id=updated.approval_id,
+                task_id=updated.task_id,
+                status=updated.status,
+                resource=updated.resource,
+                summary=updated.summary,
+                expires_at_ms=updated.expires_at_ms,
+                request_digest=updated.request_digest,
+            )
         _, sessions, gateway, record = execution_gateway(approval_id)
         try:
             if payload.decision == "approve":

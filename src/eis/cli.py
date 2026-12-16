@@ -33,7 +33,7 @@ from eis.config import (
     load_settings,
 )
 from eis.core.api_auth import load_or_create_token, rotate_token
-from eis.core.approvals import ApprovalError
+from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_anchor import (
     AnchorUnavailable,
     AnchorVerificationError,
@@ -93,6 +93,13 @@ from eis.core.runtime import (
     RuntimeStateError,
     SessionTaskRuntime,
     TaskRecord,
+)
+from eis.core.skill_activation import (
+    SkillActivationError,
+    activate_executable_skill_approval,
+    approve_skill_activation_approval,
+    request_executable_activation_approval,
+    revoke_executable_activation_approval,
 )
 from eis.core.skill_evaluation import (
     EvaluationRecord,
@@ -2039,6 +2046,136 @@ def _skill_policy(policy_file: Path | None) -> tuple[PolicyService, PolicyEngine
     return service, engine
 
 
+def _skill_activation_context(
+    policy_file: Path | None,
+) -> tuple[SkillPackageStore, ApprovalStore, PolicyService, PolicyEngine]:
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+    engine = PolicyEngine(selected)
+    service = PolicyService(engine, SqlitePolicyDecisionSink(database))
+    return SkillPackageStore(database), ApprovalStore(database), service, engine
+
+
+def _echo_skill_activation_approval(record: ApprovalRecord) -> None:
+    requested = ",".join(record.requested_capabilities) or "none"
+    effective = ",".join(record.effective_capabilities) or "none"
+    typer.echo(
+        f"approval_id={record.approval_id} status={record.status} action={record.action} "
+        f"risk_class={record.risk_class} resource={record.resource} "
+        f"requester={record.on_behalf_of} "
+        f"package_id={record.skill_package_id or 'none'} "
+        f"package_hash={record.skill_package_hash or 'none'} "
+        f"skill_name={record.skill_name or 'none'} version={record.skill_version or 'none'} "
+        f"requested_capabilities={requested} effective_capabilities={effective} "
+        f"grant_state_sha256={record.grant_state_sha256 or 'none'} "
+        f"evaluation_id={record.evaluation_id or 'none'} "
+        f"entrypoint_sha256={record.entrypoint_sha256 or 'none'} "
+        f"harness_version={record.harness_version or 'none'} "
+        f"validator_version={record.validator_version or 'none'} "
+        f"image_digest={record.image_digest or 'none'} "
+        f"seccomp_profile_hash={record.seccomp_profile_hash or 'none'} "
+        f"sandbox_profile_version={record.sandbox_profile_version or 'none'} "
+        f"policy_decision_id={record.policy_decision_id} "
+        f"policy_version={record.policy_version} policy_hash={record.policy_hash} "
+        f"expires_at_ms={record.expires_at_ms} digest={record.request_digest} "
+        f"revoked_at_ms={record.revoked_at_ms or 0} "
+        f"revoke_reason_code={record.revoke_reason_code or 'none'}"
+    )
+
+
+@skill_app.command("request-activation")
+def skill_request_activation(
+    identifier: str = typer.Argument(..., help="Executable package ID or hash."),
+    capability: list[str] = typer.Option([], "--capability"),  # noqa: B008
+    requester: str = typer.Option("agent:operator", "--requester"),
+    ttl_seconds: int = typer.Option(600, "--ttl-seconds", min=1, max=600),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Propose a digest-bound A5 approval for executable skill activation."""
+    try:
+        packages, approvals, service, engine = _skill_activation_context(policy_file)
+        record = request_executable_activation_approval(
+            packages,
+            approvals,
+            service,
+            engine,
+            identifier,
+            approved_capabilities=tuple(capability),
+            requester=requester,
+            ttl_seconds=ttl_seconds,
+        )
+    except (SkillActivationError, ApprovalError, IncidentError, SkillPackageError) as exc:
+        code = getattr(exc, "code", None) or str(exc)
+        typer.echo(f"skill_error: {code}", err=True)
+        raise typer.Exit(1) from None
+    except PolicyError:
+        typer.echo("skill_error: policy_invalid", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_skill_activation_approval(record)
+
+
+@skill_app.command("activate-approved")
+def skill_activate_approved(
+    approval_id: str = typer.Argument(..., help="Approved A5 skill activation approval ID."),
+    digest: str = typer.Option(..., "--digest"),
+    requester: str = typer.Option("agent:operator", "--requester"),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Consume a matching approved A5 gate and activate the executable version."""
+    try:
+        packages, approvals, service, engine = _skill_activation_context(policy_file)
+        pointer = activate_executable_skill_approval(
+            packages,
+            approvals,
+            service,
+            engine,
+            approval_id,
+            digest,
+            requester=requester,
+            actor="user",
+        )
+    except (SkillActivationError, ApprovalError, IncidentError, SkillPackageError) as exc:
+        code = getattr(exc, "code", None) or str(exc)
+        typer.echo(f"skill_error: {code}", err=True)
+        raise typer.Exit(1) from None
+    except PolicyError:
+        typer.echo("skill_error: policy_invalid", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_pointer(pointer)
+    typer.echo(f"approval_id={approval_id} risk_class=A5 status=active")
+
+
+@skill_app.command("revoke-activation-approval")
+def skill_revoke_activation_approval(
+    approval_id: str = typer.Argument(...),
+    reason_code: str = typer.Option("operator_revoked", "--reason-code"),
+) -> None:
+    """Revoke a pending or approved A5 skill activation approval."""
+    try:
+        approvals = ApprovalStore(default_database(load_settings(require_provider=False)))
+        record = revoke_executable_activation_approval(
+            approvals, approval_id, reason_code=reason_code, actor="user"
+        )
+    except SkillActivationError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_skill_activation_approval(record)
+
+
 def _echo_grant(grant: GrantRecord) -> None:
     typer.echo(
         f"grant_id={grant.grant_id} skill_name={grant.skill_name} "
@@ -2515,6 +2652,9 @@ def approval_show(approval_id: str = typer.Argument(...)) -> None:
     if record is None:
         typer.echo("approval_error: not found", err=True)
         raise typer.Exit(1)
+    if record.action == "skill.install":
+        _echo_skill_activation_approval(record)
+        return
     typer.echo(
         f"approval_id={record.approval_id} status={record.status} action={record.action}\n"
         f"task_id={record.task_id or 'none'}\n"
@@ -2523,24 +2663,60 @@ def approval_show(approval_id: str = typer.Argument(...)) -> None:
         f"digest={record.request_digest}\nrisk_class={record.risk_class}\n"
         + (f"decision_note={record.decision_note}\n" if record.decision_note else "")
         + "--- diff ---\n"
-        + record.diff_text
+        + (record.diff_text or "")
     )
 
 
 @approval_app.command("grant")
-def approval_grant(approval_id: str = typer.Argument(...), digest: str = typer.Option(...)) -> None:
+def approval_grant(
+    approval_id: str = typer.Argument(...),
+    digest: str = typer.Option(...),
+    reason: str = typer.Option("", "--reason"),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
     """Grant only after comparing the supplied digest with `approval show`."""
-    record = ApprovalStore(default_database(load_settings(require_provider=False))).get(approval_id)
+    database = default_database(load_settings(require_provider=False))
+    record = ApprovalStore(database).get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)
         raise typer.Exit(1)
     if digest != record.request_digest:
         typer.echo("approval_error: digest mismatch", err=True)
         raise typer.Exit(1)
+    if record.action == "skill.install":
+        _echo_skill_activation_approval(record)
+        if not typer.confirm(
+            f"Grant this exact A5 executable skill activation? digest={record.request_digest}"
+        ):
+            raise typer.Exit(1)
+        try:
+            packages, approvals, service, engine = _skill_activation_context(policy_file)
+            updated = approve_skill_activation_approval(
+                packages,
+                approvals,
+                service,
+                engine,
+                approval_id,
+                digest,
+                reason=reason,
+            )
+        except (SkillActivationError, ApprovalError, PolicyError, IncidentError, OSError) as exc:
+            code = getattr(exc, "code", None) or (
+                "policy_invalid" if isinstance(exc, PolicyError) else str(exc)
+            )
+            typer.echo(f"approval_error: {code}", err=True)
+            raise typer.Exit(1) from None
+        except AuditIntegrityError:
+            typer.echo("approval_error: audit_integrity_failure", err=True)
+            raise typer.Exit(1) from None
+        typer.echo(f"approval_id={updated.approval_id} status={updated.status}")
+        return
     typer.echo(
         f"Reviewing approval {approval_id} for {record.resource}\n"
         f"summary={record.summary}\ndigest={record.request_digest}\n--- diff ---\n"
-        + record.diff_text
+        + (record.diff_text or "")
     )
     if not typer.confirm(f"Grant this exact A3 project write? digest={record.request_digest}"):
         raise typer.Exit(1)
@@ -2573,6 +2749,17 @@ def approval_reject(
     if record is None:
         typer.echo("approval_error: not found", err=True)
         raise typer.Exit(1)
+    if record.action == "skill.install":
+        try:
+            updated = store.decide(approval_id, grant=False, confirmed_digest=digest, reason=reason)
+        except (ApprovalError, AuditIntegrityError) as exc:
+            typer.echo(f"approval_error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        typer.echo(
+            f"approval_id={updated.approval_id} status={updated.status} "
+            "task_id=none task_state=none"
+        )
+        return
     project_id, _ = _approval_project_path(record.resource)
     try:
         updated = _execution_gateway(_approval_root(record), project_id).reject(
@@ -2609,6 +2796,9 @@ def approval_execute(
     record = approvals.get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)
+        raise typer.Exit(1)
+    if record.action == "skill.install":
+        typer.echo("execution_error: approval_is_skill_activation", err=True)
         raise typer.Exit(1)
     if record.status == "consumed":
         if not re.fullmatch(r"[0-9a-f]{64}", digest) or not hmac.compare_digest(

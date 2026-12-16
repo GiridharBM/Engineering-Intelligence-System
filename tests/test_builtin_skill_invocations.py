@@ -990,7 +990,7 @@ def test_restart_append_only_migration_and_registry_semantics_preserved(
             command.upgrade(config, "head")
         with migrated.connect() as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-                "0023_skill_invocations"
+                "0024_skill_approval_gate"
             )
             tables_after = {
                 row[0]
@@ -1005,7 +1005,7 @@ def test_restart_append_only_migration_and_registry_semantics_preserved(
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     verify_wheel = (ROOT / "scripts" / "verify_wheel.py").read_text(encoding="utf-8")
     assert '"skills/builtins" = "eis/_resources/builtins"' in pyproject
-    assert "0023_skill_invocations.py" in verify_wheel
+    assert "0024_skill_approval_gate.py" in verify_wheel
     for spec in BUILTIN_SKILL_SPECS:
         assert f"eis/_resources/builtins/{spec.name}/SKILL.md" in verify_wheel
         assert f"eis/_resources/builtins/{spec.name}/eis-manifest.json" in verify_wheel

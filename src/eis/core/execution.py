@@ -276,6 +276,9 @@ class ExecutionGateway:
         self._integrity.require_intact()
 
         consumed = self._approvals.consume(approval_id, confirmed_digest=confirmed_digest)
+        new_content = consumed.new_content
+        if new_content is None or consumed.new_sha256 is None:
+            raise ExecutionDenied("stored approval binding is invalid")
         started = _now_ms()
         run_id = f"run_{uuid.uuid4().hex}"
         backup_id: str | None = None
@@ -290,7 +293,7 @@ class ExecutionGateway:
             )
             if current is not None:
                 backup_id = self._backup(current)
-            self._atomic_replace(target, consumed.new_content.encode("utf-8"), current)
+            self._atomic_replace(target, new_content.encode("utf-8"), current)
             completed = _now_ms()
             self._approvals.record_execution(
                 run_id=run_id,
