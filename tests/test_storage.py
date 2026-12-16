@@ -115,6 +115,7 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "skill_packages",
             "skill_active_versions",
             "skill_grants",
+            "skill_evaluations",
             "task_plans",
             "task_plan_steps",
         } <= tables
@@ -168,9 +169,11 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "skill_active_versions_lifecycle",
             "skill_grants_no_delete",
             "skill_grants_lifecycle",
+            "skill_evaluations_no_update",
+            "skill_evaluations_no_delete",
         } <= triggers
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version[0] == "0021_skill_grants"
+        assert version[0] == "0022_skill_evaluations"
         columns = {row[1] for row in connection.execute("PRAGMA table_info(task_plan_steps)")}
         assert {"arguments_json", "attempt_count"} <= columns
 

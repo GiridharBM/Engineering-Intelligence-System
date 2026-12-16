@@ -93,6 +93,13 @@ from eis.core.runtime import (
     SessionTaskRuntime,
     TaskRecord,
 )
+from eis.core.skill_evaluation import (
+    EvaluationRecord,
+    SkillEvaluationError,
+    build_t2_evaluation_backend,
+    evaluate_skill,
+    load_t2_evaluation_config,
+)
 from eis.core.skill_grants import (
     GrantRecord,
     effective_capabilities,
@@ -106,6 +113,7 @@ from eis.core.skill_packages import (
     activate_skill,
     deactivate_skill,
     quarantine_and_validate,
+    resolve_package_record,
     revoke_skill,
 )
 from eis.core.task_approval import RegisteredProjectWriteProposer
@@ -1823,6 +1831,81 @@ def skill_status(
         typer.echo(f"skill_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     _echo_skill_package(record)
+
+
+def _echo_evaluation(record: EvaluationRecord) -> None:
+    typer.echo(
+        f"evaluation_id={record.evaluation_id} package_id={record.package_id} "
+        f"package_hash={record.package_hash} skill_name={record.skill_name or 'none'} "
+        f"version={record.version or 'none'} result={record.result} "
+        f"reason={record.reason_code or 'none'} "
+        f"exit_code={record.exit_code if record.exit_code is not None else 'none'} "
+        f"timed_out={str(record.timed_out).lower()} truncated={str(record.truncated).lower()} "
+        f"duration_ms={record.duration_ms} harness_version={record.harness_version} "
+        f"validator_version={record.validator_version} "
+        f"sandbox_profile_version={record.sandbox_profile_version} "
+        f"image_digest={record.image_digest} "
+        f"seccomp_profile_hash={record.seccomp_profile_hash} "
+        f"entrypoint_sha256={record.entrypoint_sha256} "
+        f"stdout_sha256={record.stdout_sha256} stderr_sha256={record.stderr_sha256} "
+        f"stdout_bytes={record.stdout_bytes} stderr_bytes={record.stderr_bytes} "
+        f"created_at_ms={record.created_at_ms}"
+    )
+
+
+@skill_app.command("evaluate")
+def skill_evaluate(
+    identifier: str = typer.Argument(..., help="Package ID or package hash."),
+) -> None:
+    """Run explicit T2 evaluation for an executable-trust package (evidence only)."""
+    try:
+        settings = load_settings(require_provider=False)
+        store = _skill_package_store()
+        resolve_package_record(store, identifier)
+        config = load_t2_evaluation_config()
+        if config is None:
+            raise SkillEvaluationError("t2_unavailable")
+        backend, profile = build_t2_evaluation_backend(config)
+        record = evaluate_skill(
+            store,
+            settings.data_dir / "skill-quarantine",
+            identifier,
+            backend=backend,
+            profile=profile,
+            actor="user",
+        )
+    except SkillEvaluationError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except (SkillPackageError, IncidentError) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_evaluation(record)
+
+
+@skill_app.command("evaluation-status")
+def skill_evaluation_status(
+    identifier: str = typer.Argument(..., help="Package ID or package hash."),
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """Show T2 evaluation evidence for one package (safe metadata only)."""
+    try:
+        store = _skill_package_store()
+        package = resolve_package_record(store, identifier)
+        records = store.list_evaluations(package_id=package.package_id, limit=limit)
+    except SkillPackageError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for record in records:
+        _echo_evaluation(record)
+    if not records:
+        typer.echo("results=0")
 
 
 def _echo_pointer(pointer: ActiveVersionRecord) -> None:

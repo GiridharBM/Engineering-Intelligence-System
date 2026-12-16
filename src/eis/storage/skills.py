@@ -12,6 +12,12 @@ import uuid
 from typing import Literal, cast
 
 from eis.core.incidents import IncidentError
+from eis.core.skill_evaluation import (
+    REASON_CODES,
+    EvaluationDraft,
+    EvaluationRecord,
+    ReasonCode,
+)
 from eis.core.skill_grants import GrantDraft, GrantRecord
 from eis.core.skill_packages import (
     SKILL_PARSER_VERSION,
@@ -26,7 +32,9 @@ from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
 
 _PACKAGE_ID_RE = re.compile(r"^pkg_[0-9a-f]{32}$")
+_EVALUATION_ID_RE = re.compile(r"^evl_[0-9a-f]{32}$")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_HASH_PREFIXED_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 class SkillPackageStore:
@@ -509,6 +517,269 @@ class SkillPackageStore:
                 (limit,),
             ).fetchall()
         return tuple(_pointer_from_row(row) for row in rows)
+
+    def require_audit_intact(self) -> None:
+        """Fail closed before starting an evaluation when the chain is broken."""
+        self._chain.require_intact()
+
+    def get_evaluation_for_binding(
+        self,
+        *,
+        package_id: str,
+        package_hash: str,
+        harness_version: str,
+        validator_version: str,
+        image_digest: str,
+        seccomp_profile_hash: str,
+        sandbox_profile_version: str,
+    ) -> EvaluationRecord | None:
+        with self._database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM skill_evaluations
+                WHERE package_id = ? AND package_hash = ? AND harness_version = ?
+                  AND validator_version = ? AND image_digest = ?
+                  AND seccomp_profile_hash = ? AND sandbox_profile_version = ?
+                """,
+                (
+                    package_id,
+                    package_hash,
+                    harness_version,
+                    validator_version,
+                    image_digest,
+                    seccomp_profile_hash,
+                    sandbox_profile_version,
+                ),
+            ).fetchone()
+        return _evaluation_from_row(row) if row is not None else None
+
+    def record_evaluation(self, draft: EvaluationDraft, *, actor: str = "user") -> EvaluationRecord:
+        """Persist one evaluation atomically with its content-free audit event."""
+        _validate_actor(actor)
+        _validate_evaluation_draft(draft)
+        now = _now_ms()
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    """
+                    SELECT * FROM skill_evaluations
+                    WHERE package_id = ? AND package_hash = ? AND harness_version = ?
+                      AND validator_version = ? AND image_digest = ?
+                      AND seccomp_profile_hash = ? AND sandbox_profile_version = ?
+                    """,
+                    (
+                        draft.package_id,
+                        draft.package_hash,
+                        draft.harness_version,
+                        draft.validator_version,
+                        draft.image_digest,
+                        draft.seccomp_profile_hash,
+                        draft.sandbox_profile_version,
+                    ),
+                ).fetchone()
+                if existing is not None:
+                    return _evaluation_from_row(existing)
+                evaluation_id = f"evl_{uuid.uuid4().hex}"
+                connection.execute(
+                    """
+                    INSERT INTO skill_evaluations
+                        (id, package_id, package_hash, skill_name, version,
+                         entrypoint_sha256, harness_version, validator_version,
+                         image_digest, seccomp_profile_hash, sandbox_profile_version,
+                         result, reason_code, exit_code, timed_out, truncated,
+                         duration_ms, stdout_sha256, stderr_sha256, stdout_bytes,
+                         stderr_bytes, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        evaluation_id,
+                        draft.package_id,
+                        draft.package_hash,
+                        draft.skill_name,
+                        draft.version,
+                        draft.entrypoint_sha256,
+                        draft.harness_version,
+                        draft.validator_version,
+                        draft.image_digest,
+                        draft.seccomp_profile_hash,
+                        draft.sandbox_profile_version,
+                        draft.result,
+                        draft.reason_code,
+                        draft.exit_code,
+                        1 if draft.timed_out else 0,
+                        1 if draft.truncated else 0,
+                        draft.duration_ms,
+                        draft.stdout_sha256,
+                        draft.stderr_sha256,
+                        draft.stdout_bytes,
+                        draft.stderr_bytes,
+                        now,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_t2_evaluation_recorded",
+                    actor=actor,
+                    subject_type="skill_evaluation",
+                    subject_id=evaluation_id,
+                    decision=draft.result,
+                    occurred_at_ms=now,
+                    payload={
+                        "duration_ms": draft.duration_ms,
+                        "entrypoint_sha256": draft.entrypoint_sha256,
+                        "evaluation_id": evaluation_id,
+                        "exit_code": draft.exit_code,
+                        "harness_version": draft.harness_version,
+                        "image_digest": draft.image_digest,
+                        "package_hash": draft.package_hash,
+                        "package_id": draft.package_id,
+                        "reason_code": draft.reason_code,
+                        "result": draft.result,
+                        "sandbox_profile_version": draft.sandbox_profile_version,
+                        "seccomp_profile_hash": draft.seccomp_profile_hash,
+                        "skill_name": draft.skill_name,
+                        "stderr_sha256": draft.stderr_sha256,
+                        "stdout_sha256": draft.stdout_sha256,
+                        "timed_out": draft.timed_out,
+                        "truncated": draft.truncated,
+                        "validator_version": draft.validator_version,
+                        "version": draft.version,
+                    },
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_evaluations WHERE id = ?", (evaluation_id,)
+                ).fetchone()
+                assert row is not None
+                return _evaluation_from_row(row)
+        except IncidentError:
+            raise
+        except sqlite3.IntegrityError:
+            raise IncidentError("evaluation_write_failed") from None
+
+    def get_evaluation(self, evaluation_id: str) -> EvaluationRecord:
+        if not isinstance(evaluation_id, str) or not _EVALUATION_ID_RE.fullmatch(evaluation_id):
+            raise IncidentError("evaluation_not_found")
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_evaluations WHERE id = ?", (evaluation_id,)
+            ).fetchone()
+        if row is None:
+            raise IncidentError("evaluation_not_found")
+        return _evaluation_from_row(row)
+
+    def list_evaluations(
+        self, *, package_id: str | None = None, limit: int = 20
+    ) -> tuple[EvaluationRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        if package_id is not None and (
+            not isinstance(package_id, str) or not _PACKAGE_ID_RE.fullmatch(package_id)
+        ):
+            raise IncidentError("invalid_identifier")
+        with self._database.session() as connection:
+            if package_id is None:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_evaluations
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_evaluations WHERE package_id = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
+                    """,
+                    (package_id, limit),
+                ).fetchall()
+        return tuple(_evaluation_from_row(row) for row in rows)
+
+
+def _validate_evaluation_draft(draft: EvaluationDraft) -> None:
+    if not _PACKAGE_ID_RE.fullmatch(draft.package_id):
+        raise IncidentError("invalid_evaluation")
+    if not _HASH_RE.fullmatch(draft.package_hash):
+        raise IncidentError("invalid_evaluation")
+    if not _HASH_RE.fullmatch(draft.entrypoint_sha256):
+        raise IncidentError("invalid_evaluation")
+    for value in (
+        draft.harness_version,
+        draft.validator_version,
+        draft.sandbox_profile_version,
+    ):
+        if (
+            not isinstance(value, str)
+            or not 1 <= len(value) <= 64
+            or any(character in value for character in "\x00\r\n")
+        ):
+            raise IncidentError("invalid_evaluation")
+    if draft.skill_name is not None and (
+        not isinstance(draft.skill_name, str) or len(draft.skill_name) > 64
+    ):
+        raise IncidentError("invalid_evaluation")
+    if draft.version is not None and (
+        not isinstance(draft.version, str) or len(draft.version) > 32
+    ):
+        raise IncidentError("invalid_evaluation")
+    if not _HASH_PREFIXED_RE.fullmatch(draft.image_digest) or not _HASH_PREFIXED_RE.fullmatch(
+        draft.seccomp_profile_hash
+    ):
+        raise IncidentError("invalid_evaluation")
+    if draft.result not in {"passed", "failed"}:
+        raise IncidentError("invalid_evaluation")
+    if draft.reason_code is not None and draft.reason_code not in REASON_CODES:
+        raise IncidentError("invalid_evaluation")
+    if (draft.result == "passed") != (draft.reason_code is None):
+        raise IncidentError("invalid_evaluation")
+    if draft.exit_code is not None and (
+        isinstance(draft.exit_code, bool)
+        or not isinstance(draft.exit_code, int)
+        or not -256 <= draft.exit_code <= 65535
+    ):
+        raise IncidentError("invalid_evaluation")
+    if not isinstance(draft.timed_out, bool) or not isinstance(draft.truncated, bool):
+        raise IncidentError("invalid_evaluation")
+    if (
+        isinstance(draft.duration_ms, bool)
+        or not isinstance(draft.duration_ms, int)
+        or not 0 <= draft.duration_ms <= 3_600_000
+    ):
+        raise IncidentError("invalid_evaluation")
+    if not _HASH_RE.fullmatch(draft.stdout_sha256) or not _HASH_RE.fullmatch(draft.stderr_sha256):
+        raise IncidentError("invalid_evaluation")
+    for size in (draft.stdout_bytes, draft.stderr_bytes):
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 <= size <= 65_536:
+            raise IncidentError("invalid_evaluation")
+
+
+def _evaluation_from_row(row: sqlite3.Row) -> EvaluationRecord:
+    return EvaluationRecord(
+        evaluation_id=str(row["id"]),
+        package_id=str(row["package_id"]),
+        package_hash=str(row["package_hash"]),
+        skill_name=str(row["skill_name"]) if row["skill_name"] is not None else None,
+        version=str(row["version"]) if row["version"] is not None else None,
+        entrypoint_sha256=str(row["entrypoint_sha256"]),
+        harness_version=str(row["harness_version"]),
+        validator_version=str(row["validator_version"]),
+        image_digest=str(row["image_digest"]),
+        seccomp_profile_hash=str(row["seccomp_profile_hash"]),
+        sandbox_profile_version=str(row["sandbox_profile_version"]),
+        result=cast(Literal["passed", "failed"], str(row["result"])),
+        reason_code=(
+            cast(ReasonCode, str(row["reason_code"])) if row["reason_code"] is not None else None
+        ),
+        exit_code=int(row["exit_code"]) if row["exit_code"] is not None else None,
+        timed_out=bool(row["timed_out"]),
+        truncated=bool(row["truncated"]),
+        duration_ms=int(row["duration_ms"]),
+        stdout_sha256=str(row["stdout_sha256"]),
+        stderr_sha256=str(row["stderr_sha256"]),
+        stdout_bytes=int(row["stdout_bytes"]),
+        stderr_bytes=int(row["stderr_bytes"]),
+        created_at_ms=int(row["created_at"]),
+    )
 
 
 def _validate_grant_draft(draft: GrantDraft) -> None:
