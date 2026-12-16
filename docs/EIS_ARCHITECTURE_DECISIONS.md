@@ -81,6 +81,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-068 | Non-executing M4 skill packages: strict SKILL.md/manifest schemas, quarantine-first validation | Accepted |
 | ADR-069 | Declarative skill activation pointers: atomic audited transitions, no grants | Accepted |
 | ADR-070 | Least-privilege version-bound skill grants: triple intersection, policy-gated, immediately revocable | Accepted |
+| ADR-071 | T2 evaluation evidence for executable skill packages: fixed harness, append-only, activation-neutral | Accepted |
 
 ---
 
@@ -1024,6 +1025,22 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - CLI: `eis skill grant|grants|revoke-grant|effective` with explicit principal, repeated `--capability` approvals, TTL, and optional `--policy` file (shipped default policy denies, so grants require an operator policy). No execution, T2, built-ins or API routes in this slice.
 
 **Consequences.** Capability authority is explicit, version-pinned, expiring and instantly revocable, with the policy engine — not package metadata — as the ceiling. Executable-trust packages stay ungrantable until T2 evaluation and A5 exist. M4 is not complete.
+
+---
+
+## ADR-071 — T2 evaluation evidence for executable skill packages: fixed harness, append-only, activation-neutral
+
+**Status:** Accepted 2026-12-16.
+
+**Context.** Validated executable-trust packages (ADR-068) stay inactive until T2 evaluation exists. The evaluation must exercise the real fail-closed Linux-container backend and its capability probe without letting package or caller input choose image, executable, arguments, mounts or isolation settings, and passing evidence must never itself activate a package or grant capabilities.
+
+**Decision.**
+- Evaluation resolves packages only by registry ID or hash and applies only to `quarantined-executable` packages still in `quarantined` status. Declarative/invalid/unknown/path-like inputs are denied content-freely. T2 configuration comes only from operator environment (`EIS_T2_IMAGE`, `EIS_T2_SECCOMP`) with the fixed `docker` engine; the image must be digest-pinned and the seccomp profile a regular non-link file whose content hash becomes the profile-version binding. Missing or insufficient backend capabilities fail closed as `t2_unavailable` before any container run (including on non-Linux hosts, where the local behavior is always fail-closed).
+- The trusted evaluator re-verifies the quarantined `package.zip` hash, re-reads the validated manifest entrypoint, rejects links/special files/escaping paths/oversize trees and any package entry colliding with the reserved harness directory, then assembles one disposable temp workspace containing package content plus a fixed EIS-owned `/bin/sh` harness script and fixed argv `("/bin/sh", "/workspace/__eis_harness__/run.sh")`. The package entrypoint is executed only as content by the fixed interpreter; package/caller input never selects image, executable, arguments, mounts or isolation flags. The sandbox request uses read-only disposable copy, fixed timeout/output/CPU/memory/PID limits, and a minimal filtered environment (`PYTHONDONTWRITEBYTECODE=1` only — no host secrets or provider/AWS credentials).
+- Migration `0022_skill_evaluations` adds an append-only table bound to package ID/hash, skill/version, entrypoint hash, harness/validator versions, sandbox image digest, seccomp profile hash and sandbox profile version. A unique binding makes evaluation idempotent: repeated `evaluate` for the same binding returns stored evidence without re-running the container, including after uncertain/failed outcomes. Rows store only result (`passed|failed`), an allowlisted reason code (`timeout`, `output_truncated`, `nonzero_exit`, `entrypoint_unavailable`, `harness_rejected`, `isolation_unavailable`, `workspace_copy_failed`, `backend_unavailable`, `invalid_profile`, `invalid_run_id`, `container_error`, `container_unavailable`), bounded exit/timed-out/truncated/duration metadata, and SHA-256 hashes + capped byte counts of stdout/stderr — never raw output, paths or package text.
+- Persistence is a single immediate transaction with a content-free `skill_t2_evaluation_recorded` audit event; the chain is checked intact before any run and a failing append rolls back the row. Passing evidence is activation-neutral: it changes no package, active pointer, grant or quarantine state; executable activation/granting remain separately denied pending later gating. CLI is explicit local `eis skill evaluate <id-or-hash>` and `eis skill evaluation-status <id-or-hash>`; no background work, API routes, provider/cloud calls or general skill execution are added.
+
+**Consequences.** A real hosted Linux `t2-linux` job runs the hosted test with the existing digest-pinned image/seccomp probe, proving a known shell entrypoint sees no host secrets, cannot write the read-only workspace and produces only hashed metadata evidence. Local Windows development remains fail-closed without T2; tests use injected fake backends for lifecycle/failure coverage. M4 is not complete: execution recording, built-in declarative skills and separately gated executable activation remain.
 
 ---
 

@@ -180,6 +180,7 @@ The database never becomes the source of code, and Obsidian never becomes the da
 | M4 skill packages v1 | Migration 0019: append-only `skill_packages` quarantine registry (package hash unique/idempotent, trust classes, stage results + report hash, relative quarantine path); V1–V9 inert validation, reserved-capability rejection, atomic content-free audit |
 | M4 skill activation | Migration 0020: `skill_active_versions` one pointer per skill name (identity-immutable lifecycle trigger); declarative-only atomic activate/switch/deactivate/revoke with content-free audit, idempotent re-activation, immediate next-lookup effect |
 | M4 skill grants | Migration 0021: append-only `skill_grants` (version-hash/principal binding, expiring effective set, policy version/hash, partial unique active index); grants = requested ∩ approved ∩ ceiling via recorded policy gate; pure per-check re-resolution, immediate revocation |
+| M4 skill T2 evaluation | Migration 0022: append-only `skill_evaluations` keyed by package/harness/image-digest/seccomp-profile binding (idempotent, no automatic retry); stores safe result/reason codes, bounded exit/timeout/duration metadata and hashed bounded output only — evaluation is activation-neutral evidence |
 | Full domain schema, repositories, retention jobs | Planned for M1/M3 |
 | FTS5 index and ranking | Planned for M3 |
 | Incident reuse and adaptation | Planned for M3 |
