@@ -1,6 +1,6 @@
 # 8. Agent Runtime, Specialists and Skills
 
-**Status:** A durable session/task runtime exists with a bounded model loop: up to 3 policy-gated completions and 2 read-only tool calls per run, driven by a strict JSON envelope (ADR-042). Every response is validated before dispatch, identity/root/policy fields from the model are rejected, and successful answers stop for human review. Full plan/act/observe loop (plans, delegation, approvals, recovery), specialist execution and skill loader remain specified and planned.
+**Status:** A durable session/task runtime exists with a bounded model loop: up to 3 policy-gated completions and 2 read-only tool calls per run, driven by a strict JSON envelope (ADR-042). Every response is validated before dispatch, identity/root/policy fields from the model are rejected, and successful answers stop for human review. M4 skill foundations are implemented through ADR-072: validated/quarantined packages, declarative activation pointers, version-bound grants, T2 evaluation evidence, and five pinned instructions-only built-in skills with explicit task selection and append-only invocation records. Full plan/act/observe loop (delegation, broader approvals), specialist execution, executable-trust activation and skill evolution remain specified and planned.
 **Specs:** [`docs/EIS_AGENT_ARCHITECTURE.md`](../docs/EIS_AGENT_ARCHITECTURE.md), [`docs/EIS_AGENT_RUNTIME_DESIGN.md`](../docs/EIS_AGENT_RUNTIME_DESIGN.md), [`docs/EIS_SKILL_SYSTEM.md`](../docs/EIS_SKILL_SYSTEM.md), [`docs/EIS_SKILL_EVOLUTION.md`](../docs/EIS_SKILL_EVOLUTION.md)
 
 ## What an agent is here
@@ -75,7 +75,7 @@ A fact without evidence is rejected by the planned schema.
 
 A skill is a reusable procedure, not a tool. Tools perform side effects; skills describe how to reason and which tools to request.
 
-Planned package:
+Current M4 package format is a ZIP containing root `SKILL.md` (strict Agent Skills-compatible frontmatter subset plus instructions) and root `eis-manifest.json` (`manifest_version`, `name`, `version`, `capabilities`, optional contained `entrypoint`). Built-in v1 skills ship as trusted two-file resources (`skills/builtins/<name>/SKILL.md` + `eis-manifest.json`) with empty capabilities, no entrypoint, pinned SHA-256 package hashes, and instructions-only guidance. The richer directory layout below remains the long-term design for later lifecycle/evaluation slices:
 
 ```text
 skill-name/
@@ -88,7 +88,7 @@ skill-name/
   scripts/          # optional executable content
 ```
 
-`SKILL.md` uses the Agent Skills format (`name`, `description`, optional `license`, `compatibility`, `metadata`, `allowed-tools`). EIS-specific data stays in the manifest, not in non-standard frontmatter.
+`SKILL.md` uses the Agent Skills format (`name`, `description`, optional `license`, `compatibility`, `metadata`, `allowed-tools`). EIS-specific data stays in the manifest, not in non-standard frontmatter. Built-ins selected with `eis task submit --skill <name>` add only bounded redacted guidance to the model request; `eis skill builtins` and `eis skill invocations` expose safe summaries, and invocation records are append-only and never auto-retried after interruption/cancellation/failure.
 
 ## Trust classes
 
@@ -166,8 +166,9 @@ Those changes become ordinary reviewed changes, not automatic evolution.
 | Read-only project tools | Explicit `task invoke-tool` calls and the bounded model loop (ADR-042: strict envelope, ≤3 completions, ≤2 tool calls, repeated-call stop); durable root registry, strict schema, policy decision, audited start/outcome |
 | Agent roles, task states, delegation protocol | Specified |
 | Specialist agents | Planned for M5 |
-| Skill format, validation, registry | Planned for M4 |
-| Skill execution and metrics | Planned for M4 |
+| Skill format, validation, registry | M4 foundations implemented: package validation/quarantine (ADR-068), declarative activation pointers (ADR-069), version-bound grants (ADR-070), T2 evaluation evidence (ADR-071) |
+| Built-in declarative skills and invocation records | Five pinned instructions-only built-ins (catalog §15) selected explicitly via `eis task submit --skill <name>`; bounded redacted guidance only; append-only `skill_invocations` start/terminal records; interrupted/cancelled/failed runs never auto-retry (ADR-072) |
+| Executable skill execution and metrics | Planned; executable-trust packages remain unactivatable/uninvocable pending A5 |
 | Skill evolution, evaluation, rollback | Planned for M8 |
 | Approval gate and execution gateway | A3 writes and fixed T1 profiles implemented; broader gate/T2 planned |
 | T2 verification backend (ADR-044) | Fail-closed Linux-container backend for registered profiles/untrusted projects; unavailable on Windows; no model-supplied executable, image, mount or flags |
@@ -175,7 +176,7 @@ Those changes become ordinary reviewed changes, not automatic evolution.
 | Cancellation + human-review continuation (ADR-047) | `eis task cancel`, `eis plan continue-review`; `POST /api/v1/tasks/{id}/cancel`, `POST /api/v1/tasks/{id}/review/continue`; `task.cancel`/`task.run`, atomic events, successful execution wins, no permission grant; `tests/test_task_cancellation_review.py` |
 | Crash recovery (ADR-045/046/049) | Read-only steps may retry once; successful writes reconcile idempotently; consumed approval without success evidence fails closed `execution_unverified`; no auto-resume; `tests/test_m1_crash_recovery.py` |
 
-There is no full plan/act agent loop to run today. The runtime runs a bounded read-only loop — at most three completions and two tool calls per run — or a bounded plan of at most six dependency-ordered read-only steps; both stop for human review or with a content-free failure code. Plans store only hashes and statuses, and their text is shown only with `--show-proposal`. Delegation, broader approvals, broader blocked-plan recovery, a real external anchor deployment and a CLI policy evaluator remain manual or planned; hosted CI exercises the real T2 backend.
+There is no full plan/act agent loop to run today. The runtime runs a bounded read-only loop — at most three completions and two tool calls per run — or a bounded plan of at most six dependency-ordered read-only steps; both stop for human review or with a content-free failure code. Plans store only hashes and statuses, and their text is shown only with `--show-proposal`. A selected built-in skill adds only a bounded, redacted guidance message to the existing task model request; it grants no tools or capabilities, and its invocation is recorded as append-only hashed metadata (`eis skill builtins`, `eis skill invocations`). Delegation, executable-trust activation, broader approvals, broader blocked-plan recovery, a real external anchor deployment and a CLI policy evaluator remain manual or planned; hosted CI exercises the real T2 backend.
 
 ## Try it
 

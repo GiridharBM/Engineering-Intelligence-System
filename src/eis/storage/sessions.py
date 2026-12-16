@@ -23,6 +23,16 @@ from eis.core.runtime import (
     TaskRecord,
     TaskState,
 )
+from eis.core.skill_invocations import (
+    CANCELLED_REASON,
+    InvocationStatus,
+    SkillInvocationError,
+    SkillInvocationFinish,
+    SkillInvocationRecord,
+    SkillInvocationStart,
+    validate_invocation_finish,
+    validate_invocation_start,
+)
 from eis.policy import Resource
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
@@ -179,12 +189,18 @@ class SessionTaskStore:
         policy_version: str,
         runtime_version: str,
         actor: str,
+        skill_start: SkillInvocationStart | None = None,
     ) -> TaskRecord:
         clean_goal = goal.strip()
         if not clean_goal or len(clean_goal) > MAX_GOAL_CHARS or "\x00" in clean_goal:
             raise RuntimeStateError("task goal is invalid or exceeds the size limit")
         if _sha256(clean_goal) != goal_hash:
             raise RuntimeStateError("task goal digest does not match")
+        if skill_start is not None:
+            try:
+                validate_invocation_start(skill_start)
+            except SkillInvocationError:
+                raise RuntimeStateError("invalid_skill_invocation") from None
         task_id = f"tsk_{uuid.uuid4().hex}"
         now = _now_ms()
         with self._database.session(immediate=True) as connection:
@@ -235,6 +251,17 @@ class SessionTaskStore:
                     "state": "created",
                 },
             )
+            if skill_start is not None:
+                invocation_id = f"siv_{uuid.uuid4().hex}"
+                self._insert_invocation_start(
+                    connection,
+                    invocation_id=invocation_id,
+                    task_id=task_id,
+                    session_id=session_id,
+                    draft=skill_start,
+                    now=now,
+                    actor=actor,
+                )
         return self._task(task_id)
 
     def get_task(self, task_id: str) -> TaskRecord | None:
@@ -267,7 +294,13 @@ class SessionTaskStore:
         usage: Mapping[str, int] | None = None,
         session_status: SessionStatus | None = None,
         actor: str = "runtime",
+        skill_invocation_finish: SkillInvocationFinish | None = None,
     ) -> TaskRecord:
+        if skill_invocation_finish is not None:
+            try:
+                validate_invocation_finish(skill_invocation_finish)
+            except SkillInvocationError:
+                raise RuntimeStateError("invalid_skill_invocation") from None
         now = _now_ms()
         with self._database.session(immediate=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -379,6 +412,14 @@ class SessionTaskStore:
                     "usage": dict(usage) if usage is not None else None,
                 },
             )
+            if skill_invocation_finish is not None:
+                self._insert_invocation_terminal(
+                    connection,
+                    task_id=task_id,
+                    draft=skill_invocation_finish,
+                    now=now,
+                    actor=actor,
+                )
         return self._task(task_id)
 
     def block_task_for_approval(
@@ -390,8 +431,14 @@ class SessionTaskStore:
         response_hash: str | None = None,
         usage: Mapping[str, int] | None = None,
         actor: str = "runtime",
+        skill_invocation_finish: SkillInvocationFinish | None = None,
     ) -> TaskRecord:
         """Atomically link a task to its durable pending approval state."""
+        if skill_invocation_finish is not None:
+            try:
+                validate_invocation_finish(skill_invocation_finish)
+            except SkillInvocationError:
+                raise RuntimeStateError("invalid_skill_invocation") from None
         now = _now_ms()
         with self._database.session(immediate=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -409,6 +456,14 @@ class SessionTaskStore:
             self._set_task_blocked_for_approval(
                 connection, task, now, actor, request_hash, response_hash, usage
             )
+            if skill_invocation_finish is not None:
+                self._insert_invocation_terminal(
+                    connection,
+                    task_id=task_id,
+                    draft=skill_invocation_finish,
+                    now=now,
+                    actor=actor,
+                )
         return self._task(task_id)
 
     def block_plan_task_for_approval(
@@ -1158,6 +1213,27 @@ class SessionTaskStore:
                         "project_id": session_row["project_id"],
                     },
                 )
+            open_invocation = connection.execute(
+                """
+                SELECT s.invocation_id FROM skill_invocations s
+                WHERE s.task_id = ? AND s.phase = 'started'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM skill_invocations t
+                      WHERE t.invocation_id = s.invocation_id AND t.phase = 'terminated'
+                  )
+                LIMIT 1
+                """,
+                (task_id,),
+            ).fetchone()
+            if open_invocation is not None:
+                self._insert_invocation_terminal(
+                    connection,
+                    invocation_id=str(open_invocation["invocation_id"]),
+                    task_id=task_id,
+                    draft=SkillInvocationFinish(status="cancelled", reason_code=CANCELLED_REASON),
+                    now=now,
+                    actor=actor,
+                )
         return self._task(task_id)
 
     def continue_human_review(
@@ -1280,6 +1356,244 @@ class SessionTaskStore:
                 )
         return self._task(task_id)
 
+    def get_invocation_for_task(self, task_id: str) -> SkillInvocationRecord | None:
+        with self._database.session() as connection:
+            return self._fetch_invocation_for_task(connection, task_id)
+
+    def get_invocation(self, invocation_id: str) -> SkillInvocationRecord | None:
+        with self._database.session() as connection:
+            return self._fetch_invocation(connection, invocation_id)
+
+    def list_invocations(
+        self, *, task_id: str | None = None, limit: int = 100
+    ) -> tuple[SkillInvocationRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise RuntimeStateError("invalid_limit")
+        with self._database.session() as connection:
+            if task_id is None:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_invocations
+                    WHERE phase = 'started'
+                    ORDER BY started_at DESC, id DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT * FROM skill_invocations
+                    WHERE phase = 'started' AND task_id = ?
+                    ORDER BY started_at DESC, id DESC LIMIT ?
+                    """,
+                    (task_id, limit),
+                ).fetchall()
+            records: list[SkillInvocationRecord] = []
+            for row in rows:
+                terminal = connection.execute(
+                    """
+                    SELECT * FROM skill_invocations
+                    WHERE invocation_id = ? AND phase = 'terminated'
+                    """,
+                    (str(row["invocation_id"]),),
+                ).fetchone()
+                records.append(_invocation_from_rows(row, terminal))
+        return tuple(records)
+
+    def _fetch_invocation_for_task(
+        self, connection: sqlite3.Connection, task_id: str
+    ) -> SkillInvocationRecord | None:
+        start = connection.execute(
+            "SELECT * FROM skill_invocations WHERE task_id = ? AND phase = 'started'",
+            (task_id,),
+        ).fetchone()
+        if start is None:
+            return None
+        terminal = connection.execute(
+            "SELECT * FROM skill_invocations WHERE invocation_id = ? AND phase = 'terminated'",
+            (str(start["invocation_id"]),),
+        ).fetchone()
+        return _invocation_from_rows(start, terminal)
+
+    def _fetch_invocation(
+        self, connection: sqlite3.Connection, invocation_id: str
+    ) -> SkillInvocationRecord | None:
+        start = connection.execute(
+            "SELECT * FROM skill_invocations WHERE invocation_id = ? AND phase = 'started'",
+            (invocation_id,),
+        ).fetchone()
+        if start is None:
+            return None
+        terminal = connection.execute(
+            "SELECT * FROM skill_invocations WHERE invocation_id = ? AND phase = 'terminated'",
+            (invocation_id,),
+        ).fetchone()
+        return _invocation_from_rows(start, terminal)
+
+    def _insert_invocation_start(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        invocation_id: str,
+        task_id: str,
+        session_id: str,
+        draft: SkillInvocationStart,
+        now: int,
+        actor: str,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO skill_invocations
+                (id, invocation_id, phase, task_id, session_id, skill_id, skill_name,
+                 version, package_hash, effective_capability_hash, status, reason_code,
+                 started_at, ended_at, input_sha256, input_bytes, output_sha256,
+                 output_bytes)
+            VALUES (?, ?, 'started', ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, NULL, ?, ?,
+                    NULL, 0)
+            """,
+            (
+                invocation_id,
+                invocation_id,
+                task_id,
+                session_id,
+                draft.skill_id,
+                draft.skill_name,
+                draft.version,
+                draft.package_hash,
+                draft.effective_capability_hash,
+                now,
+                draft.input_sha256,
+                draft.input_bytes,
+            ),
+        )
+        self._chain.append_in(
+            connection,
+            event_type="skill_invocation_started",
+            actor=actor,
+            subject_type="skill_invocation",
+            subject_id=invocation_id,
+            decision="running",
+            occurred_at_ms=now,
+            payload={
+                "effective_capability_hash": draft.effective_capability_hash,
+                "input_bytes": draft.input_bytes,
+                "input_sha256": draft.input_sha256,
+                "invocation_id": invocation_id,
+                "package_hash": draft.package_hash,
+                "session_id": session_id,
+                "skill_id": draft.skill_id,
+                "skill_name": draft.skill_name,
+                "started_at_ms": now,
+                "task_id": task_id,
+                "version": draft.version,
+            },
+        )
+
+    def _insert_invocation_terminal(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        task_id: str,
+        draft: SkillInvocationFinish,
+        now: int,
+        actor: str,
+        invocation_id: str | None = None,
+    ) -> None:
+        try:
+            validate_invocation_finish(draft)
+        except SkillInvocationError:
+            raise RuntimeStateError("invalid_skill_invocation") from None
+        if invocation_id is None:
+            start = connection.execute(
+                "SELECT * FROM skill_invocations WHERE task_id = ? AND phase = 'started'",
+                (task_id,),
+            ).fetchone()
+        else:
+            start = connection.execute(
+                """
+                SELECT * FROM skill_invocations
+                WHERE invocation_id = ? AND phase = 'started'
+                """,
+                (invocation_id,),
+            ).fetchone()
+        if start is None or str(start["task_id"]) != task_id:
+            raise RuntimeStateError("skill invocation not found")
+        resolved_id = str(start["invocation_id"])
+        existing = connection.execute(
+            """
+            SELECT * FROM skill_invocations
+            WHERE invocation_id = ? AND phase = 'terminated'
+            """,
+            (resolved_id,),
+        ).fetchone()
+        if existing is not None:
+            if (
+                str(existing["status"]) == draft.status
+                and str(existing["reason_code"]) == draft.reason_code
+                and existing["output_sha256"] == draft.output_sha256
+                and int(existing["output_bytes"]) == draft.output_bytes
+            ):
+                return
+            raise RuntimeStateError("skill invocation already terminated")
+        ended_at = max(now, int(start["started_at"]))
+        terminal_id = f"siv_{uuid.uuid4().hex}"
+        connection.execute(
+            """
+            INSERT INTO skill_invocations
+                (id, invocation_id, phase, task_id, session_id, skill_id, skill_name,
+                 version, package_hash, effective_capability_hash, status, reason_code,
+                 started_at, ended_at, input_sha256, input_bytes, output_sha256,
+                 output_bytes)
+            VALUES (?, ?, 'terminated', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                terminal_id,
+                resolved_id,
+                str(start["task_id"]),
+                str(start["session_id"]),
+                str(start["skill_id"]),
+                str(start["skill_name"]),
+                str(start["version"]),
+                str(start["package_hash"]),
+                str(start["effective_capability_hash"]),
+                draft.status,
+                draft.reason_code,
+                int(start["started_at"]),
+                ended_at,
+                str(start["input_sha256"]),
+                int(start["input_bytes"]),
+                draft.output_sha256,
+                draft.output_bytes,
+            ),
+        )
+        self._chain.append_in(
+            connection,
+            event_type="skill_invocation_terminated",
+            actor=actor,
+            subject_type="skill_invocation",
+            subject_id=resolved_id,
+            decision=draft.status,
+            occurred_at_ms=now,
+            payload={
+                "effective_capability_hash": str(start["effective_capability_hash"]),
+                "ended_at_ms": ended_at,
+                "input_bytes": int(start["input_bytes"]),
+                "input_sha256": str(start["input_sha256"]),
+                "invocation_id": resolved_id,
+                "output_bytes": draft.output_bytes,
+                "output_sha256": draft.output_sha256,
+                "package_hash": str(start["package_hash"]),
+                "reason_code": draft.reason_code,
+                "session_id": str(start["session_id"]),
+                "skill_id": str(start["skill_id"]),
+                "skill_name": str(start["skill_name"]),
+                "started_at_ms": int(start["started_at"]),
+                "status": draft.status,
+                "task_id": str(start["task_id"]),
+                "version": str(start["version"]),
+            },
+        )
+
     def _session(self, session_id: str) -> SessionRecord:
         session = self.get_session(session_id)
         if session is None:
@@ -1320,6 +1634,34 @@ def _session_from_row(row: sqlite3.Row) -> SessionRecord:
         created_at_ms=row["created_at"],
         updated_at_ms=row["updated_at"],
         closed_at_ms=row["closed_at"],
+    )
+
+
+def _invocation_from_rows(
+    start: sqlite3.Row, terminal: sqlite3.Row | None
+) -> SkillInvocationRecord:
+    status = str(terminal["status"]) if terminal is not None else "running"
+    return SkillInvocationRecord(
+        invocation_id=str(start["invocation_id"]),
+        task_id=str(start["task_id"]),
+        session_id=str(start["session_id"]),
+        skill_id=str(start["skill_id"]),
+        skill_name=str(start["skill_name"]),
+        version=str(start["version"]),
+        package_hash=str(start["package_hash"]),
+        effective_capability_hash=str(start["effective_capability_hash"]),
+        input_sha256=str(start["input_sha256"]),
+        input_bytes=int(start["input_bytes"]),
+        started_at_ms=int(start["started_at"]),
+        status=cast(InvocationStatus, status),
+        reason_code=str(terminal["reason_code"]) if terminal is not None else None,
+        ended_at_ms=int(terminal["ended_at"]) if terminal is not None else None,
+        output_sha256=(
+            str(terminal["output_sha256"])
+            if terminal is not None and terminal["output_sha256"] is not None
+            else None
+        ),
+        output_bytes=int(terminal["output_bytes"]) if terminal is not None else 0,
     )
 
 

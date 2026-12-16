@@ -29,6 +29,7 @@ from eis.adapters.models.base import (
     ProviderError,
 )
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.builtin_skills import BuiltinSkill, BuiltinSkillError, builtin_skill_for_name
 from eis.core.model_envelope import (
     AnswerEnvelope,
     ModelEnvelopeError,
@@ -52,6 +53,16 @@ from eis.core.project_tools import (
     parse_tool_call,
 )
 from eis.core.redaction import redact_text
+from eis.core.skill_invocations import (
+    CANCELLED_REASON,
+    INTERRUPTED_REASON,
+    SkillInvocationFinish,
+    SkillInvocationRecord,
+    SkillInvocationStart,
+    TerminalStatus,
+    effective_capability_hash,
+    safe_failed_reason,
+)
 from eis.policy import Action, PolicyContext, PolicyRequest, Principal, Resource
 
 SessionStatus = Literal["active", "idle", "closed"]
@@ -151,6 +162,7 @@ class TaskOutcome:
     proposal_text: str | None = None
     approval_id: str | None = None
     approval_digest: str | None = None
+    skill_invocation: SkillInvocationRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -243,9 +255,12 @@ class SessionTaskRepository(Protocol):
         policy_version: str,
         runtime_version: str,
         actor: str,
+        skill_start: SkillInvocationStart | None = None,
     ) -> TaskRecord: ...
 
     def get_task(self, task_id: str) -> TaskRecord | None: ...
+
+    def get_invocation_for_task(self, task_id: str) -> SkillInvocationRecord | None: ...
 
     def list_tasks(self, session_id: str, *, limit: int = 100) -> tuple[TaskRecord, ...]: ...
 
@@ -264,6 +279,7 @@ class SessionTaskRepository(Protocol):
         usage: Mapping[str, int] | None = None,
         session_status: SessionStatus | None = None,
         actor: str = "runtime",
+        skill_invocation_finish: SkillInvocationFinish | None = None,
     ) -> TaskRecord: ...
 
     def cancel_task(self, task_id: str, *, actor: str = "user") -> TaskRecord: ...
@@ -281,6 +297,7 @@ class SessionTaskRepository(Protocol):
         response_hash: str | None = None,
         usage: Mapping[str, int] | None = None,
         actor: str = "runtime",
+        skill_invocation_finish: SkillInvocationFinish | None = None,
     ) -> TaskRecord: ...
 
     def block_plan_task_for_approval(
@@ -418,6 +435,7 @@ class SessionTaskRuntime:
         *,
         principal: str | None = None,
         actor: str = "runtime",
+        skill: str | None = None,
     ) -> TaskRecord:
         clean_goal = goal.strip()
         if not clean_goal or len(clean_goal) > MAX_GOAL_CHARS:
@@ -430,6 +448,18 @@ class SessionTaskRuntime:
         if session.status == "closed":
             raise RuntimeStateError("session is closed")
         selected = _agent_principal(principal or self._principal)
+        skill_start: SkillInvocationStart | None = None
+        if skill is not None:
+            builtin = _load_builtin_skill_for_submission(skill)
+            skill_start = SkillInvocationStart(
+                skill_id=builtin.skill_id,
+                skill_name=builtin.name,
+                version=builtin.version,
+                package_hash=builtin.package_hash,
+                effective_capability_hash=effective_capability_hash(builtin.capabilities),
+                input_sha256=_sha256(clean_goal),
+                input_bytes=len(clean_goal.encode("utf-8")),
+            )
         return self._repository.create_task(
             session_id=session_id,
             goal=clean_goal,
@@ -438,6 +468,7 @@ class SessionTaskRuntime:
             policy_version=self._policy.policy_version,
             runtime_version=RUNTIME_VERSION,
             actor=actor,
+            skill_start=skill_start,
         )
 
     async def submit_task(
@@ -447,8 +478,9 @@ class SessionTaskRuntime:
         *,
         principal: str | None = None,
         actor: str = "runtime",
+        skill: str | None = None,
     ) -> TaskOutcome:
-        task = self.create_task(session_id, goal, principal=principal, actor=actor)
+        task = self.create_task(session_id, goal, principal=principal, actor=actor, skill=skill)
         return await self.run_task(task.task_id)
 
     async def run_task(self, task_id: str) -> TaskOutcome:
@@ -458,20 +490,49 @@ class SessionTaskRuntime:
         if task.state == "running":
             raise RuntimeStateError("task is already running; use resume_task")
         if task.state != "created":
-            return TaskOutcome(task)
+            return TaskOutcome(
+                task, skill_invocation=self._repository.get_invocation_for_task(task_id)
+            )
+
+        invocation = self._repository.get_invocation_for_task(task_id)
+        skill: BuiltinSkill | None = None
+        if invocation is not None:
+            if invocation.status != "running":
+                raise RuntimeStateError("skill invocation state mismatch")
+            try:
+                skill = builtin_skill_for_name(invocation.skill_name)
+            except BuiltinSkillError:
+                skill = None
+            if (
+                skill is None
+                or skill.skill_id != invocation.skill_id
+                or skill.version != invocation.version
+                or skill.package_hash != invocation.package_hash
+            ):
+                failed = self._repository.transition_task(
+                    task.task_id,
+                    expected_state="created",
+                    new_state="failed",
+                    stop_reason="builtin_integrity_failed",
+                    session_status="idle",
+                    skill_invocation_finish=_finish_for(
+                        invocation, "failed", "builtin_integrity_failed"
+                    ),
+                )
+                return self._outcome(failed)
 
         session = self._repository.get_session(task.session_id)
         if session is None:
             raise RuntimeStateError("session not found")
         if session.status == "closed":
-            return TaskOutcome(
-                self._repository.transition_task(
-                    task.task_id,
-                    expected_state="created",
-                    new_state="failed",
-                    stop_reason="session_closed",
-                )
+            finished = self._repository.transition_task(
+                task.task_id,
+                expected_state="created",
+                new_state="failed",
+                stop_reason="session_closed",
+                skill_invocation_finish=_finish_for(invocation, "failed", "session_closed"),
             )
+            return self._outcome(finished)
 
         actor = _agent_principal(task.principal)
         resource = (
@@ -488,17 +549,17 @@ class SessionTaskRuntime:
             )
         )
         if decision.effect != "allow":
-            return TaskOutcome(
-                self._repository.transition_task(
-                    task.task_id,
-                    expected_state="created",
-                    new_state="failed",
-                    stop_reason="policy_denied",
-                    policy_decision_id=decision.decision_id,
-                    policy_version=decision.policy_version,
-                    session_status="idle",
-                )
+            finished = self._repository.transition_task(
+                task.task_id,
+                expected_state="created",
+                new_state="failed",
+                stop_reason="policy_denied",
+                policy_decision_id=decision.decision_id,
+                policy_version=decision.policy_version,
+                session_status="idle",
+                skill_invocation_finish=_finish_for(invocation, "failed", "policy_denied"),
             )
+            return self._outcome(finished)
 
         running = self._repository.transition_task(
             task.task_id,
@@ -509,46 +570,74 @@ class SessionTaskRuntime:
             session_status="active",
         )
         if self._gateway is None:
-            return TaskOutcome(
-                self._fail(running, "provider_unavailable", usage=_run_usage(0, 0, {}))
+            return self._outcome(
+                self._fail(
+                    running,
+                    "provider_unavailable",
+                    usage=_run_usage(0, 0, {}),
+                    invocation=invocation,
+                )
             )
-        return await self._run_loop(self._gateway, running, session)
+        return await self._run_loop(
+            self._gateway, running, session, invocation=invocation, skill=skill
+        )
 
     async def _run_loop(
         self,
         gateway: ModelGateway,
         running: TaskRecord,
         session: SessionRecord,
+        *,
+        invocation: SkillInvocationRecord | None = None,
+        skill: BuiltinSkill | None = None,
     ) -> TaskOutcome:
         """Run at most three completions and two read-only tool calls."""
         actor = _agent_principal(running.principal)
-        messages: list[ChatMessage] = [
-            ChatMessage(role="system", content=SYSTEM_PROMPT),
-            ChatMessage(role="user", content=redact_text(running.goal)),
-        ]
+        messages: list[ChatMessage] = [ChatMessage(role="system", content=SYSTEM_PROMPT)]
+        if skill is not None:
+            messages.append(ChatMessage(role="system", content=_skill_guidance(skill)))
+        messages.append(ChatMessage(role="user", content=redact_text(running.goal)))
         deadline = time.monotonic() + RUN_WALL_TIME_SECONDS
         seen_calls: set[str] = set()
         completions = 0
         tool_calls = 0
         request_hash: str | None = None
         response_hash: str | None = None
+        response_bytes = 0
         finish_reason: str | None = None
         token_usage: dict[str, int] = {}
 
         def stop(reason: str) -> TaskOutcome:
-            return TaskOutcome(
-                self._repository.transition_task(
-                    running.task_id,
-                    expected_state="running",
-                    new_state="failed",
-                    stop_reason=reason,
-                    request_hash=request_hash,
-                    response_hash=response_hash,
-                    finish_reason=finish_reason,
-                    usage=_run_usage(completions, tool_calls, token_usage),
-                    session_status="idle",
-                )
+            finished = self._repository.transition_task(
+                running.task_id,
+                expected_state="running",
+                new_state="failed",
+                stop_reason=reason,
+                request_hash=request_hash,
+                response_hash=response_hash,
+                finish_reason=finish_reason,
+                usage=_run_usage(completions, tool_calls, token_usage),
+                session_status="idle",
+                skill_invocation_finish=_finish_for(
+                    invocation,
+                    "failed",
+                    reason,
+                    output_sha256=response_hash,
+                    output_bytes=response_bytes,
+                ),
             )
+            return self._outcome(finished)
+
+        def cancelled_or_finished() -> TaskOutcome | None:
+            if invocation is None:
+                return None
+            current = self._repository.get_invocation_for_task(running.task_id)
+            if current is None:
+                raise RuntimeStateError("skill invocation missing")
+            if current.status == "running":
+                return None
+            task_now = self._repository.get_task(running.task_id)
+            return TaskOutcome(task_now or running, skill_invocation=current)
 
         while True:
             if completions >= MAX_COMPLETIONS_PER_RUN:
@@ -556,6 +645,9 @@ class SessionTaskRuntime:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return stop("wall_time_exceeded")
+            stopped = cancelled_or_finished()
+            if stopped is not None:
+                return stopped
             request = CompletionRequest(messages=tuple(messages), max_tokens=self._max_tokens)
             request_hash = request.request_hash
             try:
@@ -575,8 +667,12 @@ class SessionTaskRuntime:
 
             completions += 1
             response_hash = completion_hash(response)
+            response_bytes = len(response.text.encode("utf-8"))
             finish_reason = response.finish_reason
             token_usage = response.usage.as_dict() if response.usage is not None else {}
+            stopped = cancelled_or_finished()
+            if stopped is not None:
+                return stopped
 
             try:
                 envelope = parse_model_response(response.text)
@@ -584,20 +680,25 @@ class SessionTaskRuntime:
                 return stop(exc.code)
 
             if isinstance(envelope, AnswerEnvelope):
-                return TaskOutcome(
-                    self._repository.transition_task(
-                        running.task_id,
-                        expected_state="running",
-                        new_state="blocked",
-                        stop_reason="human_review_required",
-                        request_hash=request_hash,
-                        response_hash=response_hash,
-                        finish_reason=finish_reason,
-                        usage=_run_usage(completions, tool_calls, token_usage),
-                        session_status="idle",
+                blocked = self._repository.transition_task(
+                    running.task_id,
+                    expected_state="running",
+                    new_state="blocked",
+                    stop_reason="human_review_required",
+                    request_hash=request_hash,
+                    response_hash=response_hash,
+                    finish_reason=finish_reason,
+                    usage=_run_usage(completions, tool_calls, token_usage),
+                    session_status="idle",
+                    skill_invocation_finish=_finish_for(
+                        invocation,
+                        "completed",
+                        "human_review_required",
+                        output_sha256=response_hash,
+                        output_bytes=response_bytes,
                     ),
-                    proposal_text=redact_text(envelope.text),
                 )
+                return self._outcome(blocked, proposal_text=redact_text(envelope.text))
 
             if isinstance(envelope, WriteProposalEnvelope):
                 if tool_calls >= MAX_TOOL_CALLS_PER_RUN:
@@ -630,8 +731,15 @@ class SessionTaskRuntime:
                     request_hash=request_hash,
                     response_hash=response_hash,
                     usage=_run_usage(completions, tool_calls + 1, token_usage),
+                    skill_invocation_finish=_finish_for(
+                        invocation,
+                        "completed",
+                        "approval_required",
+                        output_sha256=response_hash,
+                        output_bytes=response_bytes,
+                    ),
                 )
-                return TaskOutcome(
+                return self._outcome(
                     approved_task,
                     approval_id=approval.approval_id,
                     approval_digest=approval.request_digest,
@@ -775,19 +883,28 @@ class SessionTaskRuntime:
         if task.state == "running":
             if self._plans is not None and self._plans.get_plan_for_task(task_id) is not None:
                 resumed = await self.resume_plan(task_id)
-                return TaskOutcome(resumed.task)
-            return TaskOutcome(
-                self._repository.transition_task(
-                    task.task_id,
-                    expected_state="running",
-                    new_state="failed",
-                    stop_reason="interrupted",
-                    session_status="idle",
+                return TaskOutcome(
+                    resumed.task,
+                    skill_invocation=self._repository.get_invocation_for_task(task_id),
                 )
+            invocation = self._repository.get_invocation_for_task(task_id)
+            finish = (
+                _finish_for(invocation, "interrupted", INTERRUPTED_REASON)
+                if invocation is not None and invocation.status == "running"
+                else None
             )
+            finished = self._repository.transition_task(
+                task.task_id,
+                expected_state="running",
+                new_state="failed",
+                stop_reason="interrupted",
+                session_status="idle",
+                skill_invocation_finish=finish,
+            )
+            return self._outcome(finished)
         if task.state == "created":
             return await self.run_task(task.task_id)
-        return TaskOutcome(task)
+        return TaskOutcome(task, skill_invocation=self._repository.get_invocation_for_task(task_id))
 
     async def run_plan(self, task_id: str) -> PlanOutcome:
         """Generate, persist and run one bounded plan of read-only steps."""
@@ -798,6 +915,8 @@ class SessionTaskRuntime:
             raise RuntimeStateError("task is already running; use resume_plan")
         if task.state != "created":
             return PlanOutcome(task)
+        if self._repository.get_invocation_for_task(task_id) is not None:
+            raise RuntimeStateError("skill task requires run_task")
         if self._plans is None:
             raise RuntimeStateError("plan storage is unavailable")
 
@@ -1340,12 +1459,29 @@ class SessionTaskRuntime:
             existing_running=True,
         )
 
+    def _outcome(
+        self,
+        task: TaskRecord,
+        *,
+        proposal_text: str | None = None,
+        approval_id: str | None = None,
+        approval_digest: str | None = None,
+    ) -> TaskOutcome:
+        return TaskOutcome(
+            task,
+            proposal_text=proposal_text,
+            approval_id=approval_id,
+            approval_digest=approval_digest,
+            skill_invocation=self._repository.get_invocation_for_task(task.task_id),
+        )
+
     def _fail(
         self,
         task: TaskRecord,
         reason: str,
         *,
         usage: Mapping[str, int] | None = None,
+        invocation: SkillInvocationRecord | None = None,
     ) -> TaskRecord:
         return self._repository.transition_task(
             task.task_id,
@@ -1354,7 +1490,50 @@ class SessionTaskRuntime:
             stop_reason=reason,
             usage=usage,
             session_status="idle",
+            skill_invocation_finish=_finish_for(invocation, "failed", reason),
         )
+
+
+def _load_builtin_skill_for_submission(selector: str) -> BuiltinSkill:
+    return builtin_skill_for_name(selector)
+
+
+def _finish_for(
+    invocation: SkillInvocationRecord | None,
+    status: TerminalStatus,
+    reason: str,
+    *,
+    output_sha256: str | None = None,
+    output_bytes: int = 0,
+) -> SkillInvocationFinish | None:
+    if invocation is None:
+        return None
+    if status == "failed":
+        reason = safe_failed_reason(reason)
+    elif status == "completed":
+        if reason not in {"human_review_required", "approval_required", "completed"}:
+            reason = "human_review_required"
+    elif status == "interrupted":
+        reason = INTERRUPTED_REASON
+    elif status == "cancelled":
+        reason = CANCELLED_REASON
+    output_hash = output_sha256
+    output_size = output_bytes if output_hash is not None else 0
+    return SkillInvocationFinish(
+        status=status,
+        reason_code=reason,
+        output_sha256=output_hash,
+        output_bytes=output_size,
+    )
+
+
+def _skill_guidance(skill: BuiltinSkill) -> str:
+    return (
+        f"Selected built-in skill {skill.skill_id} version {skill.version}. "
+        "The instructions below are guidance only and grant no tools, permissions or "
+        "authority. Follow the runtime response contract and every policy, consent, "
+        "tool-registry and approval boundary.\n\n" + redact_text(skill.instructions)
+    )
 
 
 def _agent_principal(value: str) -> Principal:

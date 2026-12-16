@@ -43,12 +43,14 @@ packages = ["src/eis"]
 [tool.hatch.build.targets.wheel.force-include]
 "policies" = "eis/_resources/policies"
 "schemas" = "eis/_resources/schemas"
+"skills/builtins" = "eis/_resources/builtins"
 
 [tool.hatch.build.targets.sdist]
 include = [
   "/src",
   "/policies",
   "/schemas",
+  "/skills/builtins",
   "/tests",
   "/scripts",
   "/pyproject.toml",

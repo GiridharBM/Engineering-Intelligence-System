@@ -1,7 +1,7 @@
 # EIS Skill System
 
-Version: 1.0 (M0 baseline)
-Status: Baseline
+Version: 1.1 (M4 built-in declarative skill slice)
+Status: Baseline plus implemented M4 foundations through ADR-072 (packages, activation, grants, T2 evidence, built-ins/invocations); executable activation and broader lifecycle/API work remain planned.
 Related: [EIS_SKILL_EVOLUTION.md](EIS_SKILL_EVOLUTION.md), [EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md), [EIS_SECURITY_ARCHITECTURE.md](EIS_SECURITY_ARCHITECTURE.md), [EIS_ARCHITECTURE_DECISIONS.md](EIS_ARCHITECTURE_DECISIONS.md)
 
 ---
@@ -320,6 +320,18 @@ Revocation does not delete execution history; past runs remain for audit but can
 | Knowledge | knowledge-quality-review | R1 |
 
 All built-in skills are declarative in v1. A built-in skill with scripts is still subject to the executable class.
+
+**Implemented built-in v1 slice (ADR-072, 2026-12-16).** Five catalog skills are shipped as versioned `1.0.0` instructions-only package resources under `skills/builtins/<name>/` (`SKILL.md` + `eis-manifest.json`, no entrypoint and empty capabilities), assembled deterministically and pinned by SHA-256; each must pass the shared package validation rules and exact two-file resource check on every load, so runtime edits fail closed as `builtin_integrity_failed`:
+
+| Skill | Intended use |
+|---|---|
+| `root-cause-analysis` | Guide evidence-based failure investigation from observed vs expected behaviour through hypotheses, discriminating checks and supported root cause without premature fixes. |
+| `architecture-review` | Guide a structured review of components, boundaries, data/control paths, reliability, security, operability and ranked incremental trade-offs. |
+| `security-audit` | Guide trust-boundary, auth, input, secret-handling, supply-chain and auditability review; findings stay evidence-based and non-exploitative with no secret disclosure. |
+| `test-strategy-generation` | Guide risk-based test planning across behaviours, edge cases, regressions, deterministic fixtures and explicit coverage gaps. |
+| `production-readiness-assessment` | Guide readiness checks for configuration/secrets, observability, data safety, rollback, dependencies and explicit go/conditional-go/no-go blockers. |
+
+**Invocation path (ADR-072).** Built-ins are selected explicitly (`eis task submit --skill <name>` or runtime `create_task`/`submit_task(skill=...)`) and resolved only by pinned built-in name/ID — never paths, caller-supplied instructions, registry packages or executable-trust packages. Instructions are bounded, redacted and added only to the in-memory model request as guidance; they grant no capabilities (recorded effective-capability hash is over the empty set) and every tool call remains subject to the existing registry, policy, consent, effective-capability and approval checks. Invocation start/terminal records are append-only, audit-atomic events containing only safe IDs/hashes/byte counts/timestamps/status/reason codes; raw prompts, responses, instructions, tool results and credentials are never stored or audited. Interrupted/cancelled/failed runs are never silently retried; explicit recovery requires a new task submission. Executable-trust packages remain unselectable, ungrantable and unactivatable; T2 evaluation remains evidence only. Read-only CLI summaries: `eis skill builtins` and `eis skill invocations [--task]`.
 
 ## 16. Acceptance Criteria
 

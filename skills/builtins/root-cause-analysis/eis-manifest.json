@@ -1,0 +1,6 @@
+{
+  "manifest_version": "eis-skill-manifest-v1",
+  "name": "root-cause-analysis",
+  "version": "1.0.0",
+  "capabilities": []
+}
