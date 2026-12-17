@@ -156,20 +156,34 @@ def _skill_resource(skill_name: str, version: str) -> Resource:
         raise IncidentError("invalid_skill_resource") from None
 
 
-def _authorize_grant_change(policy: PolicyService, *, skill_name: str, version: str) -> None:
-    """Recorded policy gate: the operator must be allowed to grant capabilities."""
-    try:
-        request = PolicyRequest(
-            principal=Principal.parse(GRANTOR_PRINCIPAL),
-            action=Action(GRANT_ACTION),
-            resource=_skill_resource(skill_name, version),
-            context=PolicyContext(source="cli"),
-        )
-    except PolicyInputError:
-        raise IncidentError("invalid_grant_request") from None
-    decision = policy.evaluate(request)
-    if decision.effect != "allow":
-        raise IncidentError("grant_denied_policy")
+def _authorize_grant_change(
+    policy: PolicyService,
+    *,
+    skill_name: str,
+    version: str,
+    principals: tuple[str, ...] = (GRANTOR_PRINCIPAL,),
+) -> None:
+    """Recorded policy gate: a human grantor must be allowed to change grants."""
+    resource = _skill_resource(skill_name, version)
+    invalid = False
+    for value in dict.fromkeys(principals):
+        try:
+            principal = Principal.parse(value)
+            request = PolicyRequest(
+                principal=principal,
+                action=Action(GRANT_ACTION),
+                resource=resource,
+                context=PolicyContext(source="cli"),
+            )
+        except PolicyInputError:
+            invalid = True
+            continue
+        decision = policy.evaluate(request)
+        if decision.effect == "allow":
+            return
+    if invalid:
+        raise IncidentError("invalid_grant_request")
+    raise IncidentError("grant_denied_policy")
 
 
 def policy_ceiling(
@@ -267,6 +281,7 @@ def grant_skill_capabilities(
     ttl_ms: int,
     actor: str = "user",
     now_ms: int | None = None,
+    grantor: str | None = None,
 ) -> GrantRecord:
     """Grant the intersection for the currently active declarative version."""
     principal = validate_principal(principal)
@@ -293,9 +308,20 @@ def grant_skill_capabilities(
         ):
             raise IncidentError("activation_denied_executable")
         executable_approval = _executable_activation_approval(store, engine, package, pointer)
-    elif pointer is None or pointer.package_id != package.package_id:
+    elif (
+        pointer is None
+        or pointer.status != "active"
+        or pointer.package_id != package.package_id
+        or pointer.package_hash != package.package_hash
+        or pointer.version != package.version
+    ):
         raise IncidentError("skill_not_active")
-    _authorize_grant_change(policy, skill_name=package.name, version=package.version)
+    _authorize_grant_change(
+        policy,
+        skill_name=package.name,
+        version=package.version,
+        principals=(grantor or GRANTOR_PRINCIPAL, GRANTOR_PRINCIPAL),
+    )
     ceiling = policy_ceiling(
         engine,
         skill_name=package.name,
@@ -328,12 +354,18 @@ def revoke_skill_grant(
     grant_id: str,
     *,
     actor: str = "user",
+    grantor: str | None = None,
 ) -> GrantRecord:
     """Revoke one grant through the same recorded policy gate."""
     if not _GRANT_ID_RE.fullmatch(grant_id):
         raise IncidentError("grant_not_found")
     grant = store.get_grant(grant_id)
-    _authorize_grant_change(policy, skill_name=grant.skill_name, version=grant.version)
+    _authorize_grant_change(
+        policy,
+        skill_name=grant.skill_name,
+        version=grant.version,
+        principals=(grantor or GRANTOR_PRINCIPAL, GRANTOR_PRINCIPAL),
+    )
     return store.revoke_grant_record(grant_id, actor=actor)
 
 

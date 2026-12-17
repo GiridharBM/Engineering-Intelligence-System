@@ -86,6 +86,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-073 | Digest-bound A5 approval gate for executable-trust skill activation (scope-consistent global pointer, invocation still disabled) | Accepted |
 | ADR-074 | Explicit bounded executable-trust skill invocation in T2: rechecked A5/pointer/grants/policy, filtered disposable project copy, hash-only records, never auto-retry | Accepted |
 | ADR-075 | Bearer-authenticated declarative skill activation and pointer lifecycle API reusing CLI services and existing policy/audit gates | Accepted |
+| ADR-076 | Narrow bearer-authenticated user capability grant/revoke API reusing grant services and policy/audit gates | Accepted |
 
 ---
 
@@ -1115,6 +1116,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Executable packages, invalid packages, unknown IDs and executable A5 activation remain CLI-only and are denied through these routes. No grant, evaluation, invocation or upload route is added; no migration or packaged resource is introduced.
 
 **Consequences.** Operators can activate and retire declarative skill versions over the same authenticated local API surface used for inspection, with one shared lifecycle implementation and no widening of executable-trust or grant authority. M4 remains in progress: broader mutation/lifecycle API, any future project-scoped activation/approval model, evolution and metrics remain.
+
+---
+
+## ADR-076 — Narrow bearer-authenticated user capability grant/revoke API
+
+**Status:** Accepted 2026-12-18.
+
+**Context.** ADR-070 implemented version-bound, expiring, revocable grants through the CLI with a recorded `skill.grant_capability` policy gate and a reserved capability allowlist. The read-only and declarative-lifecycle APIs still leave capability grants CLI-only. This decision adds the smallest useful HTTP mutation surface for the one local human principal while keeping grant listing/details, executable activation/A5, evaluation, invocation and upload CLI-only.
+
+**Decision.**
+- `POST /api/v1/skills/grant` accepts a strict body with a registry package ID/hash, one or more explicit capability tokens and a bounded TTL. `POST /api/v1/skills/revoke-grant` accepts a strict body with a grant ID; `POST /api/v1/skills/revoke-grant/{grant_id}` is an equivalent empty-body alias. Unknown fields (including `principal`, `policy`, approval or path fields), path-like IDs, malformed/reserved/unknown/duplicate capabilities and invalid TTLs fail closed with safe codes.
+- The local bearer token is the only authentication mechanism and maps to principal `user`. No request field supplies a principal, actor, approval, grant source, package bytes, path or policy content. The API calls the same `grant_skill_capabilities` and `revoke_skill_grant` services used by the CLI with `principal="user"` and `actor="user"`; no authorization, intersection or storage logic is duplicated.
+- Each mutation passes a fresh recorded `PolicyService` allow for `skill.grant_capability` on the exact `skill:<name>@<version>` resource. The shared grantor gate accepts the authenticated local `user` principal (and preserves the existing operator grantor path for CLI compatibility); default-deny or a deny decision prevents any write. Grants bind the exact active package ID/hash/version, requested/effective capabilities, expiry and policy version/hash, and remain subject to requested ∩ operator-approved ∩ policy ceiling. Reserved, wildcard, unknown, duplicate, expired and empty capability sets are rejected before writing.
+- Executable-trust packages additionally require the current consumed digest-bound A5 activation approval and are capped by its approved effective capability envelope; no A5 decision, executable activation, evaluation or invocation route is added. Revocation is restricted to grants whose stored principal is `user`, re-checks the policy gate through the same service, and takes effect on the next `effective_capabilities` lookup without a cache.
+- Responses expose only grant ID, skill name/version, package ID/hash, principal `user`, bounded capability identifiers, status and expiry. Package text, quarantine/absolute paths, policy contents, credentials, audit payloads and sentinels never appear in responses, errors or structured logs. Broken chains or failing audit sinks roll back grant/revoke state with 503. Grant listing and `effective` checks stay CLI-only.
+
+**Consequences.** The one local human principal can grant and revoke narrowly scoped capability sets over the authenticated API while preserving ADR-070's least-privilege semantics and ADR-073/074's executable limits. M4 remains in progress: broader grant inspection, project-scoped authority, skill evolution and metrics are still open.
 
 ---
 

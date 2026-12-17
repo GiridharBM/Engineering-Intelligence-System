@@ -1628,3 +1628,23 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 
 **Hosted result (feature commit `9e2edf8`):** run `50092665660` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+
+
+---
+
+## 2026-12-18 - OpenCode (M4 tenth slice: narrow user capability grant/revoke API)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), ADRs 068-075, the skill grant service, policy/audit gates, A5 activation envelope and the existing API/auth/OpenAPI conventions. Chose the smallest useful HTTP mutation surface for the one local human principal: `POST /api/v1/skills/grant` with a strict registry ID/hash, explicit capability list and bounded TTL, plus `POST /api/v1/skills/revoke-grant` with a strict grant-ID body and an equivalent empty-body path alias. No request field supplies a principal, actor, policy, approval, package bytes/path or A5 detail; grant listing/details, `effective` checks, executable/A5 activation, evaluation, invocation and upload stay CLI-only.
+
+**Implemented:** the two grant routes call the same `grant_skill_capabilities`/`revoke_skill_grant` services as the CLI with principal/actor/grantor `user`, reusing the existing recorded `skill.grant_capability` policy gate, package-ID/hash/active-pointer validation, requested ? operator-approved ? policy-ceiling intersection, reserved/wildcard/unknown/duplicate capability rejection, bounded expiry, A5 envelope capping for executable packages and immediate revocation. The shared `_authorize_grant_change` now accepts an explicit tuple of allowed human grantors (`user` for the API, operator for CLI), and the declarative-pointer check requires active status plus exact package ID/hash/version. `skill_policy_context` splits a fresh `PolicyService`/`PolicyEngine` pair for the gate and effective checks; safe error mapping covers policy denial, conflicts, invalid inputs and audit failures without leaking package text, paths, policy contents, credentials or audit payloads. Responses expose only grant ID, skill name/version, package ID/hash, principal, bounded capability identifiers, status and expiry. Added ADR-076, API spec/OpenAPI contract details and secured-route coverage. No migration or packaged resource was added.
+
+**Tests and docs:** new `tests/test_skill_grant_api.py` (7 tests) covers missing/wrong bearer 401 and strict GET-only/OpenAPI schema checks with no forbidden mutation or listing routes; strict body/ID/capability/TTL rejection and default-deny vs recorded allow; exact intersection with duplicate rejection, active pointer binding and immediate `effective_capabilities` recheck; invalid/expired/stale-pointer and idempotent revocation ownership; executable A5 envelope capping; broken-chain and failing-audit rollback with recovery; and proof API and CLI share the same grant/revoke store methods with no sentinels, paths, secrets or audit internals in responses/logs. Updated `tests/test_api_auth.py` secured paths and the stale grant-forbidding assertion in `tests/test_skill_activation_api.py`. Updated ADR index/ADR-076, API specification, roadmap tenth slice, skill system doc, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused new/auth/API selection -> **16 passed**; full `pytest -q` -> **667 passed, 12 skipped, 1 warning**; `ruff check .` -> All checks passed; `ruff format --check .` -> 176 files already formatted; `mypy src` -> 98 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass and isolated-wheel `eis version` printed `eis 0.1.0a0`; Markdown links 49 files / 305 links / 0 broken.
+
+**Remaining M4:** broader grant inspection/mutation API, any future project-scoped activation/approval model, and skill evolution/metrics remain; **M4 remains in progress.** M1 A1/A2 software acceptance is verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
+
+
+**Hosted result (appended after push).**

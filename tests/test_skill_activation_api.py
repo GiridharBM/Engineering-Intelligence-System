@@ -146,7 +146,7 @@ def test_activation_routes_are_authenticated_and_strict() -> None:
     assert activate_schema["additionalProperties"] is False
     assert lifecycle_schema["additionalProperties"] is False
     assert activate_schema["properties"]["identifier"]["maxLength"] == 64
-    forbidden = ("install", "execute", "invoke", "evaluate", "grant", "upload", "bytes")
+    forbidden = ("install", "execute", "invoke", "evaluate", "upload", "bytes")
     for path in schema["paths"]:
         if "/api/v1/skills" in path:
             assert not any(word in path for word in forbidden), path
