@@ -43,6 +43,7 @@ from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.runtime import RuntimeStateError, SessionTaskRuntime, TaskRecord
 from eis.core.skill_activation import SkillActivationError, approve_skill_activation_approval
 from eis.core.skill_evaluation import EvaluationRecord
+from eis.core.skill_grants import GrantRecord, grant_skill_capabilities, revoke_skill_grant
 from eis.core.skill_invocations import SkillInvocationRecord
 from eis.core.skill_packages import (
     ActiveVersionRecord,
@@ -505,6 +506,28 @@ class SkillLifecycleRequest(StrictModel):
 
 
 _EMPTY_SKILL_LIFECYCLE = SkillLifecycleRequest()
+
+
+class SkillGrantRequest(StrictModel):
+    identifier: str = Field(min_length=1, max_length=64)
+    capability: list[str] = Field(min_length=1, max_length=20)
+    ttl_seconds: int = Field(default=2_592_000, ge=1, le=315_360_000)
+
+
+class SkillRevokeGrantRequest(StrictModel):
+    grant_id: str = Field(min_length=36, max_length=36, pattern=r"^grt_[0-9a-f]{32}$")
+
+
+class SkillGrantSummary(StrictModel):
+    grant_id: str
+    skill_name: str
+    version: str
+    package_id: str
+    package_hash: str
+    principal: str
+    capabilities: list[str]
+    status: str
+    expires_at_ms: int
 
 
 class SkillBuiltinSummary(StrictModel):
@@ -1959,14 +1982,33 @@ def create_app(
             ],
         )
 
-    def skill_policy_service() -> PolicyService:
+    def _skill_grant_summary(grant: GrantRecord) -> SkillGrantSummary:
+        return SkillGrantSummary(
+            grant_id=grant.grant_id,
+            skill_name=grant.skill_name,
+            version=grant.version,
+            package_id=grant.package_id,
+            package_hash=grant.package_hash,
+            principal=grant.principal,
+            capabilities=list(grant.capabilities),
+            status=grant.status,
+            expires_at_ms=grant.expires_at_ms,
+        )
+
+    def skill_policy_context() -> tuple[PolicyService, PolicyEngine]:
         policy_path = os.environ.get("EIS_POLICY_FILE")
         try:
             selected = load_policy(Path(policy_path)) if policy_path else load_default_policy()
         except (OSError, PolicyError, ValueError):
             raise HTTPException(status_code=503, detail="policy_unavailable") from None
         engine = PolicyEngine(selected)
-        return PolicyService(engine, SqlitePolicyDecisionSink(default_database(settings())))
+        return (
+            PolicyService(engine, SqlitePolicyDecisionSink(default_database(settings()))),
+            engine,
+        )
+
+    def skill_policy_service() -> PolicyService:
+        return skill_policy_context()[0]
 
     def skill_policy_allow(
         service: PolicyService,
@@ -1999,9 +2041,21 @@ def create_app(
         if isinstance(exc, AuditIntegrityError):
             return HTTPException(status_code=503, detail="audit_integrity_failure")
         code = getattr(exc, "code", None) or str(exc)
-        if code in {"invalid_identifier", "invalid_skill_name", "invalid_policy"}:
+        if code in {
+            "invalid_identifier",
+            "invalid_skill_name",
+            "invalid_policy",
+            "invalid_capability",
+            "reserved_capability",
+            "unsupported_capability",
+            "duplicate_capability",
+            "empty_capability_set",
+            "too_many_capabilities",
+            "invalid_expiry",
+            "invalid_grant_request",
+        }:
             return HTTPException(status_code=422, detail=code)
-        if code in {"package_not_found", "skill_not_found"}:
+        if code in {"package_not_found", "skill_not_found", "grant_not_found"}:
             return HTTPException(status_code=404, detail=code)
         if code == "audit_integrity_failure":
             return HTTPException(status_code=503, detail=code)
@@ -2010,6 +2064,14 @@ def create_app(
             "activation_denied_invalid",
             "skill_not_active",
             "activation_write_failed",
+            "grant_denied_invalid",
+            "grant_conflict",
+            "grant_write_failed",
+            "activation_approval_required",
+            "activation_approval_changed",
+            "stored_approval_binding_invalid",
+            "approval_policy_changed",
+            "grant_denied_policy",
         }:
             return HTTPException(status_code=409, detail=code)
         return HTTPException(status_code=422, detail=code)
@@ -2092,6 +2154,69 @@ def create_app(
         skill_name: str, payload: SkillLifecycleRequest = _EMPTY_SKILL_LIFECYCLE
     ) -> SkillPointerSummary:
         return post_skill_lifecycle(skill_name, "revoke", payload)
+
+    @app.post(
+        "/api/v1/skills/grant",
+        response_model=SkillGrantSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_skill_grant(payload: SkillGrantRequest) -> SkillGrantSummary:
+        if not re.fullmatch(r"(?:pkg_[0-9a-f]{32}|[0-9a-f]{64})", payload.identifier):
+            raise HTTPException(status_code=422, detail="invalid_identifier")
+        store, _sessions = skill_stores()
+        policy, engine = skill_policy_context()
+        try:
+            grant = grant_skill_capabilities(
+                store,
+                policy,
+                engine,
+                payload.identifier,
+                principal="user",
+                approved=tuple(payload.capability),
+                ttl_ms=payload.ttl_seconds * 1000,
+                actor="user",
+                grantor="user",
+            )
+        except (SkillPackageError, IncidentError, AuditIntegrityError) as exc:
+            raise skill_mutation_error(exc) from None
+        return _skill_grant_summary(grant)
+
+    def revoke_user_grant(grant_id: str) -> SkillGrantSummary:
+        store, _sessions = skill_stores()
+        try:
+            existing = store.get_grant(grant_id)
+        except IncidentError as exc:
+            raise skill_mutation_error(exc) from None
+        if existing.principal != "user":
+            raise HTTPException(status_code=404, detail="grant_not_found")
+        policy, _engine = skill_policy_context()
+        try:
+            grant = revoke_skill_grant(store, policy, grant_id, actor="user", grantor="user")
+        except (SkillPackageError, IncidentError, AuditIntegrityError) as exc:
+            raise skill_mutation_error(exc) from None
+        return _skill_grant_summary(grant)
+
+    @app.post(
+        "/api/v1/skills/revoke-grant",
+        response_model=SkillGrantSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_revoke_skill_grant(payload: SkillRevokeGrantRequest) -> SkillGrantSummary:
+        return revoke_user_grant(payload.grant_id)
+
+    @app.post(
+        "/api/v1/skills/revoke-grant/{grant_id}",
+        response_model=SkillGrantSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_revoke_skill_grant_by_id(
+        grant_id: str, payload: SkillLifecycleRequest = _EMPTY_SKILL_LIFECYCLE
+    ) -> SkillGrantSummary:
+        del payload
+        return revoke_user_grant(grant_id)
 
     return app
 

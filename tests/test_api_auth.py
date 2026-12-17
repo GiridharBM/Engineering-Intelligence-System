@@ -65,6 +65,9 @@ def test_runtime_api_routes_are_authenticated_and_strict() -> None:
         "/api/v1/skills/activate",
         "/api/v1/skills/{skill_name}/deactivate",
         "/api/v1/skills/{skill_name}/revoke",
+        "/api/v1/skills/grant",
+        "/api/v1/skills/revoke-grant",
+        "/api/v1/skills/revoke-grant/{grant_id}",
     }
     for route in app.routes:
         if getattr(route, "path", None) not in secured_paths:
