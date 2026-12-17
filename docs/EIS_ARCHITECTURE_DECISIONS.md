@@ -85,6 +85,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-072 | Built-in declarative skills and append-only, audit-atomic invocation records through the task runtime | Accepted |
 | ADR-073 | Digest-bound A5 approval gate for executable-trust skill activation (scope-consistent global pointer, invocation still disabled) | Accepted |
 | ADR-074 | Explicit bounded executable-trust skill invocation in T2: rechecked A5/pointer/grants/policy, filtered disposable project copy, hash-only records, never auto-retry | Accepted |
+| ADR-075 | Bearer-authenticated declarative skill activation and pointer lifecycle API reusing CLI services and existing policy/audit gates | Accepted |
 
 ---
 
@@ -1097,6 +1098,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Untrusted output and content-free audit-atomic records.** Stdout/stderr and generated files are untrusted proposal data only: raw bytes are never stored, audited, logged or printed by default, and cannot dispatch tools, approve actions, alter policy or write back to the host project. Migration `0025_skill_execution_runtime` adds append-only `skill_execution_events` started/terminated rows (unique invocation/phase, matching-start trigger, update/delete aborts) storing only identifiers, hashes, effective-capability hash, policy/evaluation/approval/profile bindings, status/reason allowlist, bounded output hashes/byte counts and timing metadata. A content-free `skill_execution_started` audit event is appended atomically before the backend run; a matching terminal event (`completed|failed|execution_unverified`) is appended atomically afterward. Start audit failure rolls back and never calls the backend; broken chains block before execution; terminal audit failure leaves the durable start row without a terminal. An orphaned/crashed or exception-uncertain invocation is reconciled to `execution_unverified` (explicit reconciliation/listing only) and is never retried or executed twice automatically; a new explicit invocation is a new invocation ID. CLI `eis skill executions` and `invoke` output only safe metadata.
 
 **Consequences.** Active executable-trust skills can run explicitly inside the probed T2 boundary under exact A5/evaluation/policy/grant/pointer bindings, with hash-only durable evidence and fail-closed recovery. Executable invocation remains separate from built-in declarative guidance and from the task/model loop; no tool, approval, policy or host-write capability is granted to skill output. M4 still has broader lifecycle/API work and any future project-scoped activation/approval model; M4 is not declared complete.
+
+---
+
+## ADR-075 — Bearer-authenticated declarative skill activation and pointer lifecycle API
+
+**Status:** Accepted 2026-12-18.
+
+**Context.** ADR-069/ADR-070/ADR-073/ADR-074 implement declarative pointers, grants and executable activation/invocation primarily through the CLI. The read-only skill API (ADR-074 follow-up) exposes safe summaries but no lifecycle mutations. This decision adds the smallest useful mutation surface for declarative pointers without duplicating state transitions or opening executable activation, A5 approvals, grants, evaluation, invocation or upload over HTTP.
+
+**Decision.**
+- `POST /api/v1/skills/activate` accepts a strict body with one registry `identifier` (package ID or package hash); `POST /api/v1/skills/{skill_name}/deactivate` and `/revoke` accept only an empty strict body. Unknown fields, path-like IDs, malformed names and unsupported transitions return safe 404/409/422 codes. No request field supplies actor, principal, approval, capability grant, package bytes, path, T2 setting or raw content.
+- The local bearer token is required on every route; the authenticated local user maps to principal `user`. Before mutating, the route performs a fresh recorded `PolicyService` allow for `user` action `skill.install` (activation) or `skill.revoke` (deactivate/revoke) on the versioned skill resource `skill:<name>@<version>` with source `cli`. Denied, malformed or unavailable policy prevents any pointer change. An existing broken audit chain blocks the policy sink or transition with 503.
+- The routes call the same `activate_skill`/`deactivate_skill`/`revoke_skill` services and `SkillPackageStore` transitions used by the CLI, with actor `user`; no API-local state machine is added. One pointer per skill name, idempotent reactivation, atomic version switches, preserved package/history rows and next-lookup effect of deactivation/revocation are therefore identical between CLI and API. A failing audit sink rolls back the pointer transition; policy decisions are recorded through the existing sink before the transition.
+- Responses contain only safe pointer metadata (skill name, package ID/hash, version, status, timestamps). Package text, quarantine/absolute paths, secrets, capability/grant contents, approval details and audit payloads never appear in responses, errors or structured logs.
+- Executable packages, invalid packages, unknown IDs and executable A5 activation remain CLI-only and are denied through these routes. No grant, evaluation, invocation or upload route is added; no migration or packaged resource is introduced.
+
+**Consequences.** Operators can activate and retire declarative skill versions over the same authenticated local API surface used for inspection, with one shared lifecycle implementation and no widening of executable-trust or grant authority. M4 remains in progress: broader mutation/lifecycle API, any future project-scoped activation/approval model, evolution and metrics remain.
 
 ---
 

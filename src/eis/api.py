@@ -44,11 +44,30 @@ from eis.core.runtime import RuntimeStateError, SessionTaskRuntime, TaskRecord
 from eis.core.skill_activation import SkillActivationError, approve_skill_activation_approval
 from eis.core.skill_evaluation import EvaluationRecord
 from eis.core.skill_invocations import SkillInvocationRecord
-from eis.core.skill_packages import ActiveVersionRecord, SkillPackageError, SkillPackageRecord
+from eis.core.skill_packages import (
+    ActiveVersionRecord,
+    SkillPackageError,
+    SkillPackageRecord,
+    activate_skill,
+    deactivate_skill,
+    resolve_package_record,
+    revoke_skill,
+)
 from eis.core.skill_runtime import SkillExecutionRecord
 from eis.core.structured_logging import CorrelationLoggingMiddleware
 from eis.core.task_approval import RegisteredProjectWriteProposer
-from eis.policy import PolicyEngine, PolicyError, load_default_policy, load_policy
+from eis.policy import (
+    Action,
+    PolicyContext,
+    PolicyEngine,
+    PolicyError,
+    PolicyInputError,
+    PolicyRequest,
+    Principal,
+    Resource,
+    load_default_policy,
+    load_policy,
+)
 from eis.storage.approvals import ApprovalStore
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import default_database
@@ -475,6 +494,17 @@ def _strict_skill_query(*allowed: str) -> Callable[[Request], None]:
             raise HTTPException(status_code=422, detail="unexpected_query_parameter")
 
     return dependency
+
+
+class SkillActivateRequest(StrictModel):
+    identifier: str = Field(min_length=1, max_length=64)
+
+
+class SkillLifecycleRequest(StrictModel):
+    pass
+
+
+_EMPTY_SKILL_LIFECYCLE = SkillLifecycleRequest()
 
 
 class SkillBuiltinSummary(StrictModel):
@@ -1928,6 +1958,140 @@ def create_app(
                 for stage in record.stages
             ],
         )
+
+    def skill_policy_service() -> PolicyService:
+        policy_path = os.environ.get("EIS_POLICY_FILE")
+        try:
+            selected = load_policy(Path(policy_path)) if policy_path else load_default_policy()
+        except (OSError, PolicyError, ValueError):
+            raise HTTPException(status_code=503, detail="policy_unavailable") from None
+        engine = PolicyEngine(selected)
+        return PolicyService(engine, SqlitePolicyDecisionSink(default_database(settings())))
+
+    def skill_policy_allow(
+        service: PolicyService,
+        *,
+        action: str,
+        skill_name: str,
+        version: str | None = None,
+    ) -> None:
+        resource_id = f"{skill_name}@{version}" if version else skill_name
+        resources = [Resource("skill", identifier=resource_id)]
+        for resource in resources:
+            try:
+                decision = service.evaluate(
+                    PolicyRequest(
+                        principal=Principal("user"),
+                        action=Action(action),
+                        resource=resource,
+                        context=PolicyContext(source="cli"),
+                    )
+                )
+            except PolicyInputError:
+                raise HTTPException(status_code=422, detail="policy_invalid") from None
+            except AuditIntegrityError:
+                raise HTTPException(status_code=503, detail="audit_integrity_failure") from None
+            if decision.effect == "allow":
+                return
+        raise HTTPException(status_code=409, detail="policy_denied")
+
+    def skill_mutation_error(exc: Exception) -> HTTPException:
+        if isinstance(exc, AuditIntegrityError):
+            return HTTPException(status_code=503, detail="audit_integrity_failure")
+        code = getattr(exc, "code", None) or str(exc)
+        if code in {"invalid_identifier", "invalid_skill_name", "invalid_policy"}:
+            return HTTPException(status_code=422, detail=code)
+        if code in {"package_not_found", "skill_not_found"}:
+            return HTTPException(status_code=404, detail=code)
+        if code == "audit_integrity_failure":
+            return HTTPException(status_code=503, detail=code)
+        if code in {
+            "activation_denied_executable",
+            "activation_denied_invalid",
+            "skill_not_active",
+            "activation_write_failed",
+        }:
+            return HTTPException(status_code=409, detail=code)
+        return HTTPException(status_code=422, detail=code)
+
+    @app.post(
+        "/api/v1/skills/activate",
+        response_model=SkillPointerSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_activate_skill(payload: SkillActivateRequest) -> SkillPointerSummary:
+        if not re.fullmatch(r"(?:pkg_[0-9a-f]{32}|[0-9a-f]{64})", payload.identifier):
+            raise HTTPException(status_code=422, detail="invalid_identifier")
+        store, _sessions = skill_stores()
+        try:
+            package = resolve_package_record(store, payload.identifier)
+        except (SkillPackageError, IncidentError) as exc:
+            raise skill_mutation_error(exc) from None
+        if package.trust_class == "quarantined-executable":
+            raise HTTPException(status_code=409, detail="activation_denied_executable")
+        if (
+            package.trust_class != "quarantined-declarative"
+            or package.status != "quarantined"
+            or not package.name
+            or not package.version
+        ):
+            raise HTTPException(status_code=409, detail="activation_denied_invalid")
+        service = skill_policy_service()
+        skill_policy_allow(
+            service, action="skill.install", skill_name=package.name, version=package.version
+        )
+        try:
+            pointer = activate_skill(store, payload.identifier, actor="user")
+        except (SkillPackageError, IncidentError, AuditIntegrityError) as exc:
+            raise skill_mutation_error(exc) from None
+        return _skill_pointer_summary(pointer)
+
+    def post_skill_lifecycle(
+        skill_name: str, action: str, payload: SkillLifecycleRequest
+    ) -> SkillPointerSummary:
+        del payload
+        if not re.fullmatch(r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name):
+            raise HTTPException(status_code=422, detail="invalid_skill_name")
+        store, _sessions = skill_stores()
+        existing = store.get_pointer(skill_name)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="skill_not_found")
+        service = skill_policy_service()
+        skill_policy_allow(
+            service, action="skill.revoke", skill_name=skill_name, version=existing.version
+        )
+        try:
+            pointer = (
+                deactivate_skill(store, skill_name, actor="user")
+                if action == "deactivate"
+                else revoke_skill(store, skill_name, actor="user")
+            )
+        except (SkillPackageError, IncidentError, AuditIntegrityError) as exc:
+            raise skill_mutation_error(exc) from None
+        return _skill_pointer_summary(pointer)
+
+    @app.post(
+        "/api/v1/skills/{skill_name}/deactivate",
+        response_model=SkillPointerSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_deactivate_skill(
+        skill_name: str, payload: SkillLifecycleRequest = _EMPTY_SKILL_LIFECYCLE
+    ) -> SkillPointerSummary:
+        return post_skill_lifecycle(skill_name, "deactivate", payload)
+
+    @app.post(
+        "/api/v1/skills/{skill_name}/revoke",
+        response_model=SkillPointerSummary,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def post_revoke_skill(
+        skill_name: str, payload: SkillLifecycleRequest = _EMPTY_SKILL_LIFECYCLE
+    ) -> SkillPointerSummary:
+        return post_skill_lifecycle(skill_name, "revoke", payload)
 
     return app
 
