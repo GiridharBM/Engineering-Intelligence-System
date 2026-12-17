@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,7 @@ from eis.config import ConfigurationError, Settings, load_settings
 from eis.core.api_auth import load_or_create_token, token_matches
 from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.incidents import IncidentError
 from eis.core.policy_service import PolicyService
@@ -41,6 +42,10 @@ from eis.core.project_tools import ReadOnlyProjectTools
 from eis.core.repo_walker import WalkConfig, WalkError
 from eis.core.runtime import RuntimeStateError, SessionTaskRuntime, TaskRecord
 from eis.core.skill_activation import SkillActivationError, approve_skill_activation_approval
+from eis.core.skill_evaluation import EvaluationRecord
+from eis.core.skill_invocations import SkillInvocationRecord
+from eis.core.skill_packages import ActiveVersionRecord, SkillPackageError, SkillPackageRecord
+from eis.core.skill_runtime import SkillExecutionRecord
 from eis.core.structured_logging import CorrelationLoggingMiddleware
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import PolicyEngine, PolicyError, load_default_policy, load_policy
@@ -396,6 +401,337 @@ def _strict_project_query(request: Request) -> None:
         raise HTTPException(status_code=422, detail="duplicate_query_parameter")
     if not set(names) <= {"limit", "cursor", "include_evidence"}:
         raise HTTPException(status_code=422, detail="unexpected_query_parameter")
+
+
+@dataclass(frozen=True)
+class _SkillCursor:
+    kind: str
+    scope: str
+    after_id: str
+    head_id: str
+    head_created_ms: int
+
+    def body(self) -> dict[str, object]:
+        return {
+            "after_id": self.after_id,
+            "head_created_ms": self.head_created_ms,
+            "head_id": self.head_id,
+            "kind": self.kind,
+            "scope": self.scope,
+            "v": 1,
+        }
+
+
+_SKILL_CURSOR_KINDS = frozenset({"package", "evaluation", "invocation", "execution"})
+
+
+def _encode_skill_cursor(cursor: _SkillCursor, key: str) -> str:
+    raw = json.dumps(cursor.body(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    signature = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    return f"{_b64encode(raw)}.{_b64encode(signature)}"
+
+
+def _decode_skill_cursor(value: str, key: str) -> _SkillCursor:
+    if not _CURSOR_RE.fullmatch(value):
+        raise ValueError("invalid cursor encoding")
+    body, signature = value.split(".", 1)
+    raw = _b64decode(body)
+    expected = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, _b64decode(signature)):
+        raise ValueError("cursor signature mismatch")
+    payload = json.loads(raw)
+    expected_fields = {"after_id", "head_created_ms", "head_id", "kind", "scope", "v"}
+    if not isinstance(payload, dict) or set(payload) != expected_fields:
+        raise ValueError("invalid cursor fields")
+    if payload["v"] != 1 or payload["kind"] not in _SKILL_CURSOR_KINDS:
+        raise ValueError("unsupported cursor")
+    if type(payload["head_created_ms"]) is not int or payload["head_created_ms"] < 1:
+        raise ValueError("invalid cursor head")
+    for field in ("scope", "after_id", "head_id"):
+        value_field = payload[field]
+        if (
+            not isinstance(value_field, str)
+            or not 1 <= len(value_field) <= 128
+            or any(char in value_field for char in "\x00\r\n")
+        ):
+            raise ValueError("invalid cursor field")
+    return _SkillCursor(
+        kind=str(payload["kind"]),
+        scope=str(payload["scope"]),
+        after_id=str(payload["after_id"]),
+        head_id=str(payload["head_id"]),
+        head_created_ms=int(payload["head_created_ms"]),
+    )
+
+
+def _strict_skill_query(*allowed: str) -> Callable[[Request], None]:
+    allowed_names = set(allowed)
+
+    def dependency(request: Request) -> None:
+        names = [name for name, _ in request.query_params.multi_items()]
+        if len(names) != len(set(names)):
+            raise HTTPException(status_code=422, detail="duplicate_query_parameter")
+        if not set(names) <= allowed_names:
+            raise HTTPException(status_code=422, detail="unexpected_query_parameter")
+
+    return dependency
+
+
+class SkillBuiltinSummary(StrictModel):
+    skill_id: str
+    name: str
+    version: str
+    package_hash: str
+    report_hash: str
+    capability_count: int
+
+
+class SkillStageSummary(StrictModel):
+    stage: str
+    status: str
+    code: str | None
+
+
+class SkillPackageSummary(StrictModel):
+    package_id: str
+    package_hash: str
+    name: str | None
+    version: str | None
+    trust_class: str
+    status: str
+    parser_version: str
+    validator_version: str
+    entry_count: int
+    total_bytes: int
+    capability_count: int
+    stage_count: int
+    failed_stage_count: int
+    report_hash: str
+    created_at_ms: int
+
+
+class SkillPackageDetail(SkillPackageSummary):
+    stages: list[SkillStageSummary]
+
+
+class SkillPackagePage(StrictModel):
+    items: list[SkillPackageSummary]
+    next_cursor: str | None
+
+
+class SkillPointerSummary(StrictModel):
+    skill_name: str
+    package_id: str
+    package_hash: str
+    version: str
+    status: str
+    created_at_ms: int
+    updated_at_ms: int
+
+
+class SkillEvaluationSummary(StrictModel):
+    evaluation_id: str
+    package_id: str
+    package_hash: str
+    skill_name: str | None
+    version: str | None
+    result: str
+    reason_code: str | None
+    exit_code: int | None
+    timed_out: bool
+    truncated: bool
+    duration_ms: int
+    stdout_sha256: str
+    stderr_sha256: str
+    stdout_bytes: int
+    stderr_bytes: int
+    entrypoint_sha256: str
+    harness_version: str
+    validator_version: str
+    image_digest: str
+    seccomp_profile_hash: str
+    sandbox_profile_version: str
+    created_at_ms: int
+
+
+class SkillEvaluationPage(StrictModel):
+    items: list[SkillEvaluationSummary]
+    next_cursor: str | None
+
+
+class SkillInvocationSummary(StrictModel):
+    invocation_id: str
+    task_id: str
+    session_id: str
+    skill_id: str
+    skill_name: str
+    version: str
+    package_hash: str
+    effective_capability_hash: str
+    status: str
+    reason_code: str | None
+    input_sha256: str
+    input_bytes: int
+    output_sha256: str | None
+    output_bytes: int
+    started_at_ms: int
+    ended_at_ms: int | None
+
+
+class SkillInvocationPage(StrictModel):
+    items: list[SkillInvocationSummary]
+    next_cursor: str | None
+
+
+class SkillExecutionSummary(StrictModel):
+    invocation_id: str
+    skill_name: str
+    version: str
+    package_id: str
+    package_hash: str
+    evaluation_id: str
+    approval_id: str
+    principal: str
+    project_id: str | None
+    effective_capability_hash: str
+    policy_decision_id: str
+    policy_version: str
+    policy_hash: str
+    harness_version: str
+    validator_version: str
+    image_digest: str
+    seccomp_profile_hash: str
+    sandbox_profile_version: str
+    entrypoint_sha256: str
+    status: str
+    reason_code: str | None
+    exit_code: int | None
+    duration_ms: int | None
+    stdout_sha256: str | None
+    stderr_sha256: str | None
+    stdout_bytes: int
+    stderr_bytes: int
+    started_at_ms: int
+    ended_at_ms: int | None
+
+
+class SkillExecutionPage(StrictModel):
+    items: list[SkillExecutionSummary]
+    next_cursor: str | None
+
+
+def _skill_package_summary(record: SkillPackageRecord) -> SkillPackageSummary:
+    return SkillPackageSummary(
+        package_id=record.package_id,
+        package_hash=record.package_hash,
+        name=record.name,
+        version=record.version,
+        trust_class=record.trust_class,
+        status=record.status,
+        parser_version=record.parser_version,
+        validator_version=record.validator_version,
+        entry_count=record.entry_count,
+        total_bytes=record.total_bytes,
+        capability_count=len(record.capabilities),
+        stage_count=len(record.stages),
+        failed_stage_count=sum(1 for stage in record.stages if stage.status == "fail"),
+        report_hash=record.report_hash,
+        created_at_ms=record.created_at_ms,
+    )
+
+
+def _skill_pointer_summary(record: ActiveVersionRecord) -> SkillPointerSummary:
+    return SkillPointerSummary(
+        skill_name=record.skill_name,
+        package_id=record.package_id,
+        package_hash=record.package_hash,
+        version=record.version,
+        status=record.status,
+        created_at_ms=record.created_at_ms,
+        updated_at_ms=record.updated_at_ms,
+    )
+
+
+def _skill_evaluation_summary(record: EvaluationRecord) -> SkillEvaluationSummary:
+    return SkillEvaluationSummary(
+        evaluation_id=record.evaluation_id,
+        package_id=record.package_id,
+        package_hash=record.package_hash,
+        skill_name=record.skill_name,
+        version=record.version,
+        result=record.result,
+        reason_code=record.reason_code,
+        exit_code=record.exit_code,
+        timed_out=record.timed_out,
+        truncated=record.truncated,
+        duration_ms=record.duration_ms,
+        stdout_sha256=record.stdout_sha256,
+        stderr_sha256=record.stderr_sha256,
+        stdout_bytes=record.stdout_bytes,
+        stderr_bytes=record.stderr_bytes,
+        entrypoint_sha256=record.entrypoint_sha256,
+        harness_version=record.harness_version,
+        validator_version=record.validator_version,
+        image_digest=record.image_digest,
+        seccomp_profile_hash=record.seccomp_profile_hash,
+        sandbox_profile_version=record.sandbox_profile_version,
+        created_at_ms=record.created_at_ms,
+    )
+
+
+def _skill_invocation_summary(record: SkillInvocationRecord) -> SkillInvocationSummary:
+    return SkillInvocationSummary(
+        invocation_id=record.invocation_id,
+        task_id=record.task_id,
+        session_id=record.session_id,
+        skill_id=record.skill_id,
+        skill_name=record.skill_name,
+        version=record.version,
+        package_hash=record.package_hash,
+        effective_capability_hash=record.effective_capability_hash,
+        status=record.status,
+        reason_code=record.reason_code,
+        input_sha256=record.input_sha256,
+        input_bytes=record.input_bytes,
+        output_sha256=record.output_sha256,
+        output_bytes=record.output_bytes,
+        started_at_ms=record.started_at_ms,
+        ended_at_ms=record.ended_at_ms,
+    )
+
+
+def _skill_execution_summary(record: SkillExecutionRecord) -> SkillExecutionSummary:
+    return SkillExecutionSummary(
+        invocation_id=record.invocation_id,
+        skill_name=record.skill_name,
+        version=record.version,
+        package_id=record.package_id,
+        package_hash=record.package_hash,
+        evaluation_id=record.evaluation_id,
+        approval_id=record.approval_id,
+        principal=record.principal,
+        project_id=record.project_id,
+        effective_capability_hash=record.effective_capability_hash,
+        policy_decision_id=record.policy_decision_id,
+        policy_version=record.policy_version,
+        policy_hash=record.policy_hash,
+        harness_version=record.harness_version,
+        validator_version=record.validator_version,
+        image_digest=record.image_digest,
+        seccomp_profile_hash=record.seccomp_profile_hash,
+        sandbox_profile_version=record.sandbox_profile_version,
+        entrypoint_sha256=record.entrypoint_sha256,
+        status=record.status,
+        reason_code=record.reason_code,
+        exit_code=record.exit_code,
+        duration_ms=record.duration_ms,
+        stdout_sha256=record.stdout_sha256,
+        stderr_sha256=record.stderr_sha256,
+        stdout_bytes=record.stdout_bytes,
+        stderr_bytes=record.stderr_bytes,
+        started_at_ms=record.started_at_ms,
+        ended_at_ms=record.ended_at_ms,
+    )
 
 
 def _summary_int(summary: dict[str, object], key: str) -> int:
@@ -1347,6 +1683,250 @@ def create_app(
             fallback_reason=info.fallback_reason if info else None,
             reused_manifests=info.reused_manifests if info else 0,
             reparsed_manifests=info.reparsed_manifests if info else 0,
+        )
+
+    def skill_stores() -> tuple[SkillPackageStore, SessionTaskStore]:
+        database = default_database(settings())
+        return SkillPackageStore(database), SessionTaskStore(database)
+
+    def api_skill_id(value: str | None, pattern: str, code: str) -> str:
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise HTTPException(status_code=422, detail=code)
+        return value
+
+    def paginate_skill(
+        items: list[object],
+        *,
+        kind: str,
+        scope: str,
+        limit: int,
+        cursor: str | None,
+        item_id: Callable[[object], str],
+        item_created: Callable[[object], int],
+    ) -> tuple[list[object], str | None]:
+        start = 0
+        if cursor is not None:
+            try:
+                decoded = _decode_skill_cursor(cursor, expected_token())
+            except (ValueError, UnicodeError, json.JSONDecodeError):
+                raise HTTPException(status_code=422, detail="invalid_cursor") from None
+            if decoded.kind != kind or decoded.scope != scope:
+                raise HTTPException(status_code=422, detail="invalid_cursor")
+            if not items:
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            if (
+                item_id(items[0]) != decoded.head_id
+                or item_created(items[0]) != decoded.head_created_ms
+            ):
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            ids = [item_id(item) for item in items]
+            if decoded.after_id not in ids:
+                raise HTTPException(status_code=409, detail="stale_cursor")
+            start = ids.index(decoded.after_id) + 1
+        selected = items[start : start + limit]
+        next_cursor = None
+        if items and start + len(selected) < len(items):
+            next_cursor = _encode_skill_cursor(
+                _SkillCursor(
+                    kind=kind,
+                    scope=scope,
+                    after_id=item_id(selected[-1]),
+                    head_id=item_id(items[0]),
+                    head_created_ms=item_created(items[0]),
+                ),
+                expected_token(),
+            )
+        return selected, next_cursor
+
+    @app.get(
+        "/api/v1/skills/builtins",
+        response_model=list[SkillBuiltinSummary],
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def list_skill_builtins() -> list[SkillBuiltinSummary]:
+        try:
+            catalog = load_builtin_catalog()
+        except BuiltinSkillError:
+            raise HTTPException(status_code=503, detail="builtins_unavailable") from None
+        return [
+            SkillBuiltinSummary(
+                skill_id=skill.skill_id,
+                name=skill.name,
+                version=skill.version,
+                package_hash=skill.package_hash,
+                report_hash=skill.report_hash,
+                capability_count=len(skill.capabilities),
+            )
+            for skill in catalog
+        ]
+
+    @app.get(
+        "/api/v1/skills/packages",
+        response_model=SkillPackagePage,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query("limit", "cursor"))],
+        tags=["skills"],
+    )
+    def list_skill_packages(
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+    ) -> SkillPackagePage:
+        store, _sessions = skill_stores()
+        try:
+            items = list(store.list_packages(limit=100))
+        except IncidentError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from None
+        selected, next_cursor = paginate_skill(
+            list(items),
+            kind="package",
+            scope="all",
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: str(cast(SkillPackageRecord, item).package_id),
+            item_created=lambda item: int(cast(SkillPackageRecord, item).created_at_ms),
+        )
+        return SkillPackagePage(
+            items=[_skill_package_summary(cast(SkillPackageRecord, item)) for item in selected],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/skills/pointers",
+        response_model=list[SkillPointerSummary],
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def list_skill_pointers() -> list[SkillPointerSummary]:
+        store, _sessions = skill_stores()
+        try:
+            records = store.list_pointers(limit=100)
+        except IncidentError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from None
+        return [_skill_pointer_summary(record) for record in records]
+
+    @app.get(
+        "/api/v1/skills/evaluations",
+        response_model=SkillEvaluationPage,
+        dependencies=[
+            Depends(authorize),
+            Depends(_strict_skill_query("package_id", "limit", "cursor")),
+        ],
+        tags=["skills"],
+    )
+    def list_skill_evaluations(
+        package_id: str | None = Query(default=None, max_length=128),
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+    ) -> SkillEvaluationPage:
+        package_id = api_skill_id(package_id, r"^pkg_[0-9a-f]{32}$", "invalid_package_id")
+        store, _sessions = skill_stores()
+        try:
+            store.get_package(package_id)
+        except IncidentError:
+            raise HTTPException(status_code=404, detail="package_not_found") from None
+        try:
+            items = list(store.list_evaluations(package_id=package_id, limit=100))
+        except IncidentError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from None
+        selected, next_cursor = paginate_skill(
+            list(items),
+            kind="evaluation",
+            scope=f"package:{package_id}",
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: str(cast(EvaluationRecord, item).evaluation_id),
+            item_created=lambda item: int(cast(EvaluationRecord, item).created_at_ms),
+        )
+        return SkillEvaluationPage(
+            items=[_skill_evaluation_summary(cast(EvaluationRecord, item)) for item in selected],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/skills/invocations",
+        response_model=SkillInvocationPage,
+        dependencies=[
+            Depends(authorize),
+            Depends(_strict_skill_query("task_id", "limit", "cursor")),
+        ],
+        tags=["skills"],
+    )
+    def list_skill_invocations(
+        task_id: str | None = Query(default=None, max_length=128),
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+    ) -> SkillInvocationPage:
+        if task_id is not None:
+            task_id = api_skill_id(task_id, r"^tsk_[0-9a-f]{32}$", "invalid_task_id")
+        _store, sessions = skill_stores()
+        try:
+            items = list(sessions.list_invocations(task_id=task_id, limit=100))
+        except RuntimeStateError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        selected, next_cursor = paginate_skill(
+            list(items),
+            kind="invocation",
+            scope=f"task:{task_id}" if task_id is not None else "all",
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: str(cast(SkillInvocationRecord, item).invocation_id),
+            item_created=lambda item: int(cast(SkillInvocationRecord, item).started_at_ms),
+        )
+        return SkillInvocationPage(
+            items=[
+                _skill_invocation_summary(cast(SkillInvocationRecord, item)) for item in selected
+            ],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/skills/executions",
+        response_model=SkillExecutionPage,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query("limit", "cursor"))],
+        tags=["skills"],
+    )
+    def list_skill_executions_route(
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None, max_length=512),
+    ) -> SkillExecutionPage:
+        store, _sessions = skill_stores()
+        try:
+            items = list(store.list_skill_executions(limit=100))
+        except IncidentError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from None
+        selected, next_cursor = paginate_skill(
+            list(items),
+            kind="execution",
+            scope="all",
+            limit=limit,
+            cursor=cursor,
+            item_id=lambda item: str(cast(SkillExecutionRecord, item).invocation_id),
+            item_created=lambda item: int(cast(SkillExecutionRecord, item).started_at_ms),
+        )
+        return SkillExecutionPage(
+            items=[_skill_execution_summary(cast(SkillExecutionRecord, item)) for item in selected],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/skills/packages/{package_id}",
+        response_model=SkillPackageDetail,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query())],
+        tags=["skills"],
+    )
+    def get_skill_package(package_id: str) -> SkillPackageDetail:
+        package_id = api_skill_id(package_id, r"^pkg_[0-9a-f]{32}$", "invalid_package_id")
+        store, _sessions = skill_stores()
+        try:
+            record = store.get_package(package_id)
+        except (IncidentError, SkillPackageError):
+            raise HTTPException(status_code=404, detail="package_not_found") from None
+        return SkillPackageDetail(
+            **_skill_package_summary(record).model_dump(),
+            stages=[
+                SkillStageSummary(stage=stage.stage, status=stage.status, code=stage.code)
+                for stage in record.stages
+            ],
         )
 
     return app
