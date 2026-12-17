@@ -399,7 +399,7 @@ def test_migration_upgrade_from_0016_preserves_data(tmp_path: Path) -> None:
         engine.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0024_skill_approval_gate"
+            "0025_skill_execution_runtime"
         )
         assert connection.execute("SELECT COUNT(*) FROM reuse_assessments").fetchone()[0] == 0
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == "demo"

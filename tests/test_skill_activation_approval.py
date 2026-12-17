@@ -699,7 +699,7 @@ def test_activation_atomic_audit_failure_broken_chain_and_no_invocation(
             approved=("project.read",),
             ttl_ms=DAY_MS,
         )
-    assert excinfo.value.code == "activation_denied_executable"
+    assert excinfo.value.code == "grant_denied_policy"
     assert effective_capabilities(fx.store, fx.engine, NAME, "agent:operator") == frozenset()
 
     broken = _setup(tmp_path / "broken-activation", monkeypatch)
@@ -818,7 +818,7 @@ def test_restart_append_only_legacy_migration_and_wheel_config(
             command.upgrade(config, "head")
         with legacy.connect() as connection:
             version = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert version == "0024_skill_approval_gate"
+            assert version == "0025_skill_execution_runtime"
             row = connection.execute("SELECT * FROM approvals WHERE id = 'apr_seed'").fetchone()
             assert row is not None
             assert row["action"] == "project.write" and row["risk_class"] == "A3"

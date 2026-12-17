@@ -220,7 +220,7 @@ class LinuxContainerBackend:
                     request.project_root,
                     workspace,
                     symlinks=True,
-                    ignore=_copy_ignore,
+                    ignore=copy_ignore,
                 )
             except (OSError, shutil.Error):
                 return _unavailable("workspace_copy_failed")
@@ -478,7 +478,7 @@ def _result(
     return SandboxResult(status, exit_code, stdout, stderr, truncated, timed_out, error_code)
 
 
-def _copy_ignore(directory: str, names: list[str]) -> set[str]:
+def copy_ignore(directory: str, names: list[str]) -> set[str]:
     ignored: set[str] = set()
     for name in names:
         lowered = name.casefold()

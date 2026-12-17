@@ -125,6 +125,11 @@ from eis.core.skill_packages import (
     resolve_package_record,
     revoke_skill,
 )
+from eis.core.skill_runtime import (
+    SkillExecutionRecord,
+    SkillRuntimeError,
+    invoke_executable_skill,
+)
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
     PolicyEngine,
@@ -2274,6 +2279,116 @@ def skill_effective(
         f"skill_name={skill_name} principal={principal} "
         f"capabilities={','.join(sorted(effective)) or 'none'}"
     )
+
+
+def _echo_skill_execution(record: SkillExecutionRecord) -> None:
+    typer.echo(
+        f"run_id={record.invocation_id} skill_name={record.skill_name} "
+        f"version={record.version} package_id={record.package_id} "
+        f"package_hash={record.package_hash} evaluation_id={record.evaluation_id} "
+        f"approval_id={record.approval_id} principal={record.principal} "
+        f"project_id={record.project_id or 'none'} "
+        f"effective_capability_hash={record.effective_capability_hash} "
+        f"policy_decision_id={record.policy_decision_id} "
+        f"policy_version={record.policy_version} policy_hash={record.policy_hash} "
+        f"status={record.status} reason={record.reason_code or 'none'} "
+        f"exit_code={record.exit_code if record.exit_code is not None else 'none'} "
+        f"duration_ms={record.duration_ms if record.duration_ms is not None else 'none'} "
+        f"stdout_sha256={record.stdout_sha256 or 'none'} stdout_bytes={record.stdout_bytes} "
+        f"stderr_sha256={record.stderr_sha256 or 'none'} stderr_bytes={record.stderr_bytes} "
+        f"started_at_ms={record.started_at_ms} "
+        f"ended_at_ms={record.ended_at_ms if record.ended_at_ms is not None else 'none'} "
+        f"harness_version={record.harness_version} validator_version={record.validator_version} "
+        f"image_digest={record.image_digest} "
+        f"seccomp_profile_hash={record.seccomp_profile_hash} "
+        f"sandbox_profile_version={record.sandbox_profile_version} "
+        f"entrypoint_sha256={record.entrypoint_sha256}"
+    )
+
+
+@skill_app.command("invoke")
+def skill_invoke(
+    identifier: str = typer.Argument(..., help="Active executable package ID or hash."),
+    principal: str = typer.Option(..., "--principal", help="Explicit invoking principal."),
+    project_id: str | None = typer.Option(
+        None, "--project", "--project-id", help="Optional registered project ID."
+    ),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Explicitly invoke one active executable-trust skill in T2; output is hash-only."""
+    try:
+        settings = load_settings(require_provider=False)
+        database = default_database(settings)
+        store = SkillPackageStore(database)
+        roots = _project_root_store(settings)
+        selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+        engine = PolicyEngine(selected)
+        service = PolicyService(engine, SqlitePolicyDecisionSink(database))
+        config = load_t2_evaluation_config()
+        if config is None:
+            raise SkillRuntimeError("t2_unavailable")
+        backend, _profile = build_t2_evaluation_backend(config)
+        record = invoke_executable_skill(
+            store,
+            service,
+            engine,
+            roots,
+            settings.data_dir / "skill-quarantine",
+            identifier,
+            principal=principal,
+            backend=backend,
+            project_id=project_id,
+            actor="user",
+        )
+    except (
+        SkillRuntimeError,
+        SkillEvaluationError,
+        SkillPackageError,
+        IncidentError,
+    ) as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except ApprovalError:
+        typer.echo("skill_error: approval_error", err=True)
+        raise typer.Exit(1) from None
+    except OSError:
+        typer.echo("skill_error: execution_failed", err=True)
+        raise typer.Exit(1) from None
+    except PolicyError:
+        typer.echo("skill_error: policy_invalid", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    _echo_skill_execution(record)
+    if record.status != "completed":
+        raise typer.Exit(1)
+
+
+@skill_app.command("executions")
+def skill_executions(
+    limit: int = typer.Option(100, min=1, max=100),
+) -> None:
+    """List executable skill execution records; orphan starts become unverified."""
+    try:
+        store = _skill_package_store()
+        store.reconcile_unverified_skill_executions(actor="user")
+        records = store.list_skill_executions(limit=limit)
+    except SkillRuntimeError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except IncidentError as exc:
+        typer.echo(f"skill_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except AuditIntegrityError:
+        typer.echo("skill_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    for record in records:
+        _echo_skill_execution(record)
+    if not records:
+        typer.echo("results=0")
 
 
 @task_app.command("submit")

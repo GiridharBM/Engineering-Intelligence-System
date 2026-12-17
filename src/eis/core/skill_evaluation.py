@@ -405,7 +405,19 @@ def _locate_entrypoint(files_dir: Path, entrypoint: str) -> Path:
     return resolved
 
 
-def _copy_package_tree(files_dir: Path, dest_root: Path) -> None:
+def verify_quarantined_package(
+    quarantine_base: Path, package: SkillPackageRecord
+) -> tuple[Path, str, str]:
+    """Re-verify the quarantined archive and return files, entrypoint and its hash."""
+    package_dir = _resolve_quarantine_package(quarantine_base, package)
+    archive = _verify_package_archive(package_dir, package)
+    entrypoint = _entrypoint_from_archive(archive)
+    files_dir = _resolve_files_dir(package_dir)
+    _locate_entrypoint(files_dir, entrypoint)
+    return files_dir, entrypoint, hashlib.sha256(entrypoint.encode("utf-8")).hexdigest()
+
+
+def copy_package_tree(files_dir: Path, dest_root: Path) -> None:
     """Copy package files after rejecting links, special files, oversize or collisions."""
     total = 0
     stack: list[tuple[Path, tuple[str, ...]]] = [(files_dir, ())]
@@ -463,7 +475,7 @@ def _chmod(path: Path, mode: int) -> None:
         os.chmod(path, mode)
 
 
-def _write_harness(root: Path, entrypoint: str) -> None:
+def write_harness(root: Path, entrypoint: str) -> None:
     harness_dir = root / HARNESS_DIR_NAME
     harness_dir.mkdir(mode=0o755)
     _chmod(harness_dir, 0o755)
@@ -526,19 +538,14 @@ def evaluate_skill(
     existing = store.get_evaluation_for_binding(**binding)
     if existing is not None:
         return existing
-    package_dir = _resolve_quarantine_package(quarantine_base, package)
-    archive = _verify_package_archive(package_dir, package)
-    entrypoint = _entrypoint_from_archive(archive)
-    files_dir = _resolve_files_dir(package_dir)
-    _locate_entrypoint(files_dir, entrypoint)
-    entrypoint_sha256 = hashlib.sha256(entrypoint.encode("utf-8")).hexdigest()
+    files_dir, entrypoint, entrypoint_sha256 = verify_quarantined_package(quarantine_base, package)
 
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="eis-skill-eval-") as scratch:
         root = Path(scratch) / "workspace"
         root.mkdir()
-        _copy_package_tree(files_dir, root)
-        _write_harness(root, entrypoint)
+        copy_package_tree(files_dir, root)
+        write_harness(root, entrypoint)
         request = SandboxRequest(
             run_id=f"run_{uuid.uuid4().hex}",
             profile_id=SANDBOX_PROFILE_VERSION,
