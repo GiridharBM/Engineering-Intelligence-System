@@ -161,6 +161,8 @@ jobs:
         run: uv run --locked python scripts/verify_t2_linux.py
       - name: Verify real Linux T2 skill evaluation
         run: uv run --locked pytest -q tests/test_skill_evaluation.py -k hosted
+      - name: Verify real Linux T2 executable skill invocation
+        run: uv run --locked pytest -q tests/test_skill_execution_runtime.py -k hosted
 
   serve-smoke:
     name: Serve loopback smoke (real process)

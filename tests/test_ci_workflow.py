@@ -89,6 +89,7 @@ def test_required_checks_are_present() -> None:
         "scripts/verify_wheel.py",
         "scripts/verify_t2_linux.py",
         "tests/test_skill_evaluation.py -k hosted",
+        "tests/test_skill_execution_runtime.py -k hosted",
         "tests/test_serve_smoke.py",
         "docker pull",
         "gitleaks/gitleaks-action@",

@@ -3,25 +3,34 @@
 """Least-privilege, version-bound skill capability grants (ADR-070).
 
 A grant binds an explicit principal to the intersection of three sets for
-one activated declarative package version: capabilities the package
-requested, capabilities the operator explicitly approved, and the policy
-ceiling (capabilities the policy engine allows for the skill principal on
-that skill version). Empty intersections are rejected. Grant and revoke
+one activated package version: capabilities the package requested,
+capabilities the operator explicitly approved, and the policy ceiling
+(capabilities the policy engine allows for the skill principal on that skill
+version); active executable-trust versions additionally require the current
+consumed digest-bound A5 activation approval and are capped by its approved
+effective envelope. Empty intersections are rejected. Grant and revoke
 changes pass the existing PolicyService gate for the reserved
 `skill.grant_capability` action (default-deny); a skill can never grant or
 expand its own capabilities. `effective_capabilities` is a pure re-check on
 every use: it re-resolves the active pointer, the package record, grant
-status/expiry/revocation and the policy ceiling, returning an empty set on
-any inconsistency. Grants activate nothing new and execute nothing.
+status/expiry/revocation, the A5 envelope for executable packages and the
+policy ceiling, returning an empty set on any inconsistency. Grants activate
+nothing new and execute nothing.
 """
 
 from __future__ import annotations
 
+import hmac
 import re
 import time
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from eis.core.approvals import (
+    ApprovalError,
+    ApprovalRecord,
+    skill_activation_digest_from_record,
+)
 from eis.core.incidents import IncidentError
 from eis.core.policy_service import PolicyService
 from eis.core.skill_packages import (
@@ -96,6 +105,15 @@ class GrantStore(Protocol):
     def get_grant(self, grant_id: str) -> GrantRecord: ...
 
     def revoke_grant_record(self, grant_id: str, *, actor: str = "user") -> GrantRecord: ...
+
+    def get_consumed_skill_activation_approval(
+        self,
+        *,
+        skill_name: str,
+        package_id: str,
+        package_hash: str,
+        version: str,
+    ) -> ApprovalRecord | None: ...
 
     def get_active_grant(self, skill_name: str, principal: str) -> GrantRecord | None: ...
 
@@ -190,6 +208,54 @@ def intersect_capabilities(
     return effective
 
 
+def _executable_activation_approval(
+    store: GrantStore,
+    engine: PolicyEngine,
+    package: SkillPackageRecord,
+    pointer: ActiveVersionRecord,
+) -> ApprovalRecord:
+    if not package.name or not package.version:
+        raise IncidentError("grant_denied_invalid")
+    try:
+        approval = store.get_consumed_skill_activation_approval(
+            skill_name=package.name,
+            package_id=package.package_id,
+            package_hash=package.package_hash,
+            version=package.version,
+        )
+    except IncidentError:
+        raise IncidentError("activation_approval_required") from None
+    if approval is None:
+        raise IncidentError("activation_approval_required")
+    if (
+        approval.action != "skill.install"
+        or approval.risk_class != "A5"
+        or approval.status != "consumed"
+        or approval.resource != f"skill:{package.name}@{package.version}"
+        or approval.skill_package_id != package.package_id
+        or approval.skill_package_hash != package.package_hash
+        or approval.skill_name != package.name
+        or approval.skill_version != package.version
+        or pointer.package_id != package.package_id
+        or pointer.package_hash != package.package_hash
+    ):
+        raise IncidentError("activation_approval_changed")
+    try:
+        expected = skill_activation_digest_from_record(approval)
+    except ApprovalError:
+        raise IncidentError("stored_approval_binding_invalid") from None
+    if not hmac.compare_digest(approval.request_digest, expected):
+        raise IncidentError("stored_approval_binding_invalid")
+    if not set(approval.effective_capabilities) <= set(approval.requested_capabilities):
+        raise IncidentError("stored_approval_binding_invalid")
+    if (
+        engine.policy_version != approval.policy_version
+        or engine.policy_hash != approval.policy_hash
+    ):
+        raise IncidentError("approval_policy_changed")
+    return approval
+
+
 def grant_skill_capabilities(
     store: GrantStore,
     policy: PolicyService,
@@ -208,14 +274,26 @@ def grant_skill_capabilities(
     if isinstance(ttl_ms, bool) or not isinstance(ttl_ms, int) or not (1 <= ttl_ms <= MAX_TTL_MS):
         raise IncidentError("invalid_expiry")
     package = resolve_package_record(store, identifier)  # type: ignore[arg-type]
-    if package.trust_class == "quarantined-executable":
-        raise IncidentError("activation_denied_executable")
-    if package.trust_class != "quarantined-declarative" or package.status != "quarantined":
+    if package.status != "quarantined" or package.trust_class not in {
+        "quarantined-declarative",
+        "quarantined-executable",
+    }:
         raise IncidentError("grant_denied_invalid")
     if not package.name or not package.version:
         raise IncidentError("grant_denied_invalid")
     pointer = store.get_active_pointer(package.name)
-    if pointer is None or pointer.package_id != package.package_id:
+    executable_approval: ApprovalRecord | None = None
+    if package.trust_class == "quarantined-executable":
+        if (
+            pointer is None
+            or pointer.status != "active"
+            or pointer.package_id != package.package_id
+            or pointer.package_hash != package.package_hash
+            or pointer.version != package.version
+        ):
+            raise IncidentError("activation_denied_executable")
+        executable_approval = _executable_activation_approval(store, engine, package, pointer)
+    elif pointer is None or pointer.package_id != package.package_id:
         raise IncidentError("skill_not_active")
     _authorize_grant_change(policy, skill_name=package.name, version=package.version)
     ceiling = policy_ceiling(
@@ -224,6 +302,8 @@ def grant_skill_capabilities(
         version=package.version,
         candidates=tuple(sorted(set(package.capabilities) & set(approved_set))),
     )
+    if executable_approval is not None:
+        ceiling = frozenset(set(ceiling) & set(executable_approval.effective_capabilities))
     effective = intersect_capabilities(
         requested=package.capabilities, approved=approved_set, ceiling=ceiling
     )
@@ -279,12 +359,18 @@ def effective_capabilities(
         return frozenset()
     if (
         package.package_hash != pointer.package_hash
-        or package.trust_class != "quarantined-declarative"
+        or package.trust_class not in {"quarantined-declarative", "quarantined-executable"}
         or package.status != "quarantined"
         or package.version != pointer.version
         or package.name != skill_name
     ):
         return frozenset()
+    approval: ApprovalRecord | None = None
+    if package.trust_class == "quarantined-executable":
+        try:
+            approval = _executable_activation_approval(store, engine, package, pointer)
+        except IncidentError:
+            return frozenset()
     grant = store.get_active_grant(skill_name, principal)
     if grant is None or grant.status != "active" or grant.package_hash != pointer.package_hash:
         return frozenset()
@@ -294,4 +380,7 @@ def effective_capabilities(
     ceiling = policy_ceiling(
         engine, skill_name=skill_name, version=package.version, candidates=grant.capabilities
     )
-    return frozenset(set(grant.capabilities) & set(package.capabilities) & set(ceiling))
+    effective = set(grant.capabilities) & set(package.capabilities) & set(ceiling)
+    if approval is not None:
+        effective &= set(approval.effective_capabilities)
+    return frozenset(effective)

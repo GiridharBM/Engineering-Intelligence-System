@@ -14,6 +14,7 @@ from typing import Literal, cast
 
 from eis.core.approvals import (
     ApprovalError,
+    ApprovalRecord,
     skill_activation_digest_from_record,
 )
 from eis.core.incidents import IncidentError
@@ -38,6 +39,15 @@ from eis.core.skill_packages import (
     SkillPackageRecord,
     StageResult,
     TrustClass,
+)
+from eis.core.skill_runtime import (
+    ExecutionStatus,
+    SkillExecutionFinish,
+    SkillExecutionRecord,
+    SkillExecutionStart,
+    SkillRuntimeError,
+    validate_execution_finish,
+    validate_execution_start,
 )
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
@@ -554,6 +564,371 @@ class SkillPackageStore:
                 (skill_name, package_hash),
             ).fetchall()
         return canonical_grant_state_sha256([dict(row) for row in rows])
+
+    def get_consumed_skill_activation_approval(
+        self,
+        *,
+        skill_name: str,
+        package_id: str,
+        package_hash: str,
+        version: str,
+    ) -> ApprovalRecord | None:
+        """Return the latest consumed A5 activation approval for one active package."""
+        if (
+            not isinstance(skill_name, str)
+            or not re.fullmatch(r"^[a-z0-9][a-z0-9-]{0,63}$", skill_name)
+            or not _PACKAGE_ID_RE.fullmatch(package_id)
+            or not _HASH_RE.fullmatch(package_hash)
+            or not isinstance(version, str)
+            or not re.fullmatch(r"^\d+\.\d+\.\d+$", version)
+        ):
+            raise IncidentError("invalid_identifier")
+        with self._database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM approvals
+                WHERE action = 'skill.install' AND risk_class = 'A5'
+                  AND status = 'consumed' AND skill_package_id = ?
+                  AND skill_package_hash = ? AND skill_name = ? AND skill_version = ?
+                ORDER BY consumed_at DESC, rowid DESC LIMIT 1
+                """,
+                (package_id, package_hash, skill_name, version),
+            ).fetchone()
+        if row is None:
+            return None
+        from eis.storage.approvals import _from_row
+
+        return _from_row(row)
+
+    def record_skill_execution_start(
+        self, draft: SkillExecutionStart, *, actor: str = "user"
+    ) -> SkillExecutionRecord:
+        """Append one content-free execution start event atomically with audit."""
+        _validate_actor(actor)
+        validate_execution_start(draft)
+        try:
+            with self._database.session(immediate=True) as connection:
+                existing = connection.execute(
+                    """
+                    SELECT 1 FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'started'
+                    """,
+                    (draft.invocation_id,),
+                ).fetchone()
+                if existing is not None:
+                    raise SkillRuntimeError("execution_write_failed")
+                connection.execute(
+                    """
+                    INSERT INTO skill_execution_events
+                        (id, invocation_id, phase, skill_name, version, package_id,
+                         package_hash, evaluation_id, approval_id, principal, project_id,
+                         effective_capability_hash, policy_decision_id, policy_version,
+                         policy_hash, harness_version, validator_version, image_digest,
+                         seccomp_profile_hash, sandbox_profile_version, entrypoint_sha256,
+                         status, reason_code, started_at, ended_at, duration_ms, exit_code,
+                         stdout_sha256, stderr_sha256, stdout_bytes, stderr_bytes)
+                    VALUES (?, ?, 'started', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            ?, 'running', NULL, ?, NULL, NULL, NULL, NULL, NULL, 0, 0)
+                    """,
+                    (
+                        f"sxe_{uuid.uuid4().hex}",
+                        draft.invocation_id,
+                        draft.skill_name,
+                        draft.version,
+                        draft.package_id,
+                        draft.package_hash,
+                        draft.evaluation_id,
+                        draft.approval_id,
+                        draft.principal,
+                        draft.project_id,
+                        draft.effective_capability_hash,
+                        draft.policy_decision_id,
+                        draft.policy_version,
+                        draft.policy_hash,
+                        draft.harness_version,
+                        draft.validator_version,
+                        draft.image_digest,
+                        draft.seccomp_profile_hash,
+                        draft.sandbox_profile_version,
+                        draft.entrypoint_sha256,
+                        draft.started_at_ms,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_execution_started",
+                    actor=actor,
+                    subject_type="skill_execution",
+                    subject_id=draft.invocation_id,
+                    decision="running",
+                    occurred_at_ms=draft.started_at_ms,
+                    payload={
+                        "approval_id": draft.approval_id,
+                        "effective_capability_hash": draft.effective_capability_hash,
+                        "entrypoint_sha256": draft.entrypoint_sha256,
+                        "evaluation_id": draft.evaluation_id,
+                        "harness_version": draft.harness_version,
+                        "image_digest": draft.image_digest,
+                        "package_hash": draft.package_hash,
+                        "package_id": draft.package_id,
+                        "policy_decision_id": draft.policy_decision_id,
+                        "policy_hash": draft.policy_hash,
+                        "policy_version": draft.policy_version,
+                        "principal": draft.principal,
+                        "project_id": draft.project_id,
+                        "run_id": draft.invocation_id,
+                        "sandbox_profile_version": draft.sandbox_profile_version,
+                        "seccomp_profile_hash": draft.seccomp_profile_hash,
+                        "skill_name": draft.skill_name,
+                        "started_at_ms": draft.started_at_ms,
+                        "status": "running",
+                        "validator_version": draft.validator_version,
+                        "version": draft.version,
+                    },
+                )
+                row = connection.execute(
+                    """
+                    SELECT * FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'started'
+                    """,
+                    (draft.invocation_id,),
+                ).fetchone()
+                assert row is not None
+                return _execution_record_from_rows(row, None)
+        except SkillRuntimeError:
+            raise
+        except sqlite3.IntegrityError:
+            raise SkillRuntimeError("execution_write_failed") from None
+
+    def record_skill_execution_terminal(
+        self, invocation_id: str, finish: SkillExecutionFinish, *, actor: str = "user"
+    ) -> SkillExecutionRecord:
+        """Append one terminal execution event atomically with audit."""
+        _validate_actor(actor)
+        if not isinstance(invocation_id, str) or not re.fullmatch(
+            r"^run_[0-9a-f]{32}$", invocation_id
+        ):
+            raise SkillRuntimeError("execution_not_found")
+        try:
+            with self._database.session(immediate=True) as connection:
+                start_row = connection.execute(
+                    """
+                    SELECT * FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'started'
+                    """,
+                    (invocation_id,),
+                ).fetchone()
+                if start_row is None:
+                    raise SkillRuntimeError("execution_not_found")
+                start_draft = _execution_start_from_row(start_row)
+                validate_execution_finish(start_draft, finish)
+                existing = connection.execute(
+                    """
+                    SELECT * FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'terminated'
+                    """,
+                    (invocation_id,),
+                ).fetchone()
+                if existing is not None:
+                    if (
+                        str(existing["status"]) == finish.status
+                        and str(existing["reason_code"]) == finish.reason_code
+                        and int(existing["ended_at"]) == finish.ended_at_ms
+                        and int(existing["duration_ms"]) == finish.duration_ms
+                        and existing["exit_code"] == finish.exit_code
+                        and existing["stdout_sha256"] == finish.stdout_sha256
+                        and existing["stderr_sha256"] == finish.stderr_sha256
+                        and int(existing["stdout_bytes"]) == finish.stdout_bytes
+                        and int(existing["stderr_bytes"]) == finish.stderr_bytes
+                    ):
+                        return _execution_record_from_rows(start_row, existing)
+                    raise SkillRuntimeError("execution_already_terminated")
+                terminal_id = f"sxe_{uuid.uuid4().hex}"
+                connection.execute(
+                    """
+                    INSERT INTO skill_execution_events
+                        (id, invocation_id, phase, skill_name, version, package_id,
+                         package_hash, evaluation_id, approval_id, principal, project_id,
+                         effective_capability_hash, policy_decision_id, policy_version,
+                         policy_hash, harness_version, validator_version, image_digest,
+                         seccomp_profile_hash, sandbox_profile_version, entrypoint_sha256,
+                         status, reason_code, started_at, ended_at, duration_ms, exit_code,
+                         stdout_sha256, stderr_sha256, stdout_bytes, stderr_bytes)
+                    VALUES (?, ?, 'terminated', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        terminal_id,
+                        invocation_id,
+                        str(start_row["skill_name"]),
+                        str(start_row["version"]),
+                        str(start_row["package_id"]),
+                        str(start_row["package_hash"]),
+                        str(start_row["evaluation_id"]),
+                        str(start_row["approval_id"]),
+                        str(start_row["principal"]),
+                        start_row["project_id"],
+                        str(start_row["effective_capability_hash"]),
+                        str(start_row["policy_decision_id"]),
+                        str(start_row["policy_version"]),
+                        str(start_row["policy_hash"]),
+                        str(start_row["harness_version"]),
+                        str(start_row["validator_version"]),
+                        str(start_row["image_digest"]),
+                        str(start_row["seccomp_profile_hash"]),
+                        str(start_row["sandbox_profile_version"]),
+                        str(start_row["entrypoint_sha256"]),
+                        finish.status,
+                        finish.reason_code,
+                        int(start_row["started_at"]),
+                        finish.ended_at_ms,
+                        finish.duration_ms,
+                        finish.exit_code,
+                        finish.stdout_sha256,
+                        finish.stderr_sha256,
+                        finish.stdout_bytes,
+                        finish.stderr_bytes,
+                    ),
+                )
+                self._chain.append_in(
+                    connection,
+                    event_type="skill_execution_terminated",
+                    actor=actor,
+                    subject_type="skill_execution",
+                    subject_id=invocation_id,
+                    decision=finish.status,
+                    occurred_at_ms=finish.ended_at_ms,
+                    payload={
+                        "approval_id": str(start_row["approval_id"]),
+                        "duration_ms": finish.duration_ms,
+                        "effective_capability_hash": str(start_row["effective_capability_hash"]),
+                        "ended_at_ms": finish.ended_at_ms,
+                        "entrypoint_sha256": str(start_row["entrypoint_sha256"]),
+                        "evaluation_id": str(start_row["evaluation_id"]),
+                        "exit_code": finish.exit_code,
+                        "image_digest": str(start_row["image_digest"]),
+                        "package_hash": str(start_row["package_hash"]),
+                        "package_id": str(start_row["package_id"]),
+                        "policy_decision_id": str(start_row["policy_decision_id"]),
+                        "policy_hash": str(start_row["policy_hash"]),
+                        "policy_version": str(start_row["policy_version"]),
+                        "principal": str(start_row["principal"]),
+                        "project_id": start_row["project_id"],
+                        "reason_code": finish.reason_code,
+                        "run_id": invocation_id,
+                        "seccomp_profile_hash": str(start_row["seccomp_profile_hash"]),
+                        "skill_name": str(start_row["skill_name"]),
+                        "started_at_ms": int(start_row["started_at"]),
+                        "status": finish.status,
+                        "stderr_bytes": finish.stderr_bytes,
+                        "stderr_sha256": finish.stderr_sha256,
+                        "stdout_bytes": finish.stdout_bytes,
+                        "stdout_sha256": finish.stdout_sha256,
+                        "version": str(start_row["version"]),
+                    },
+                )
+                terminal_row = connection.execute(
+                    """
+                    SELECT * FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'terminated'
+                    """,
+                    (invocation_id,),
+                ).fetchone()
+                assert terminal_row is not None
+                return _execution_record_from_rows(start_row, terminal_row)
+        except SkillRuntimeError:
+            raise
+        except sqlite3.IntegrityError:
+            raise SkillRuntimeError("execution_write_failed") from None
+
+    def get_skill_execution(self, invocation_id: str) -> SkillExecutionRecord | None:
+        if not isinstance(invocation_id, str) or not re.fullmatch(
+            r"^run_[0-9a-f]{32}$", invocation_id
+        ):
+            return None
+        with self._database.session() as connection:
+            return self._fetch_execution(connection, invocation_id)
+
+    def _fetch_execution(
+        self, connection: sqlite3.Connection, invocation_id: str
+    ) -> SkillExecutionRecord | None:
+        start = connection.execute(
+            """
+            SELECT * FROM skill_execution_events
+            WHERE invocation_id = ? AND phase = 'started'
+            """,
+            (invocation_id,),
+        ).fetchone()
+        if start is None:
+            return None
+        terminal = connection.execute(
+            """
+            SELECT * FROM skill_execution_events
+            WHERE invocation_id = ? AND phase = 'terminated'
+            """,
+            (invocation_id,),
+        ).fetchone()
+        return _execution_record_from_rows(start, terminal)
+
+    def list_skill_executions(self, *, limit: int = 100) -> tuple[SkillExecutionRecord, ...]:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise IncidentError("invalid_limit")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM skill_execution_events
+                WHERE phase = 'started'
+                ORDER BY started_at DESC, id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            records: list[SkillExecutionRecord] = []
+            for row in rows:
+                terminal = connection.execute(
+                    """
+                    SELECT * FROM skill_execution_events
+                    WHERE invocation_id = ? AND phase = 'terminated'
+                    """,
+                    (str(row["invocation_id"]),),
+                ).fetchone()
+                records.append(_execution_record_from_rows(row, terminal))
+        return tuple(records)
+
+    def reconcile_unverified_skill_executions(
+        self, *, actor: str = "system", now_ms: int | None = None
+    ) -> tuple[SkillExecutionRecord, ...]:
+        """Mark orphan starts execution_unverified; never re-execute anything."""
+        _validate_actor(actor)
+        now = _now_ms() if now_ms is None else now_ms
+        if isinstance(now, bool) or not isinstance(now, int) or now < 1:
+            raise SkillRuntimeError("invalid_time")
+        with self._database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT s.* FROM skill_execution_events s
+                WHERE s.phase = 'started'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM skill_execution_events t
+                      WHERE t.invocation_id = s.invocation_id AND t.phase = 'terminated'
+                  )
+                ORDER BY s.started_at, s.id
+                """
+            ).fetchall()
+        reconciled: list[SkillExecutionRecord] = []
+        for row in rows:
+            started = int(row["started_at"])
+            ended = max(started, now)
+            duration = min(3600000, max(0, ended - started))
+            finish = SkillExecutionFinish(
+                status="execution_unverified",
+                reason_code="execution_unverified",
+                ended_at_ms=ended,
+                duration_ms=duration,
+            )
+            reconciled.append(
+                self.record_skill_execution_terminal(str(row["invocation_id"]), finish, actor=actor)
+            )
+        return tuple(reconciled)
 
     def activate_executable_with_approval(
         self,
@@ -1077,6 +1452,80 @@ def _pointer_from_row(row: sqlite3.Row) -> ActiveVersionRecord:
         status=cast(Literal["active", "deactivated", "revoked"], str(row["status"])),
         created_at_ms=int(row["created_at"]),
         updated_at_ms=int(row["updated_at"]),
+    )
+
+
+def _execution_start_from_row(row: sqlite3.Row) -> SkillExecutionStart:
+    return SkillExecutionStart(
+        invocation_id=str(row["invocation_id"]),
+        skill_name=str(row["skill_name"]),
+        version=str(row["version"]),
+        package_id=str(row["package_id"]),
+        package_hash=str(row["package_hash"]),
+        evaluation_id=str(row["evaluation_id"]),
+        approval_id=str(row["approval_id"]),
+        principal=str(row["principal"]),
+        project_id=(str(row["project_id"]) if row["project_id"] is not None else None),
+        effective_capability_hash=str(row["effective_capability_hash"]),
+        policy_decision_id=str(row["policy_decision_id"]),
+        policy_version=str(row["policy_version"]),
+        policy_hash=str(row["policy_hash"]),
+        harness_version=str(row["harness_version"]),
+        validator_version=str(row["validator_version"]),
+        image_digest=str(row["image_digest"]),
+        seccomp_profile_hash=str(row["seccomp_profile_hash"]),
+        sandbox_profile_version=str(row["sandbox_profile_version"]),
+        entrypoint_sha256=str(row["entrypoint_sha256"]),
+        started_at_ms=int(row["started_at"]),
+    )
+
+
+def _execution_record_from_rows(
+    start: sqlite3.Row, terminal: sqlite3.Row | None
+) -> SkillExecutionRecord:
+    status: ExecutionStatus = (
+        cast(ExecutionStatus, str(terminal["status"])) if terminal is not None else "running"
+    )
+    return SkillExecutionRecord(
+        invocation_id=str(start["invocation_id"]),
+        skill_name=str(start["skill_name"]),
+        version=str(start["version"]),
+        package_id=str(start["package_id"]),
+        package_hash=str(start["package_hash"]),
+        evaluation_id=str(start["evaluation_id"]),
+        approval_id=str(start["approval_id"]),
+        principal=str(start["principal"]),
+        project_id=str(start["project_id"]) if start["project_id"] is not None else None,
+        effective_capability_hash=str(start["effective_capability_hash"]),
+        policy_decision_id=str(start["policy_decision_id"]),
+        policy_version=str(start["policy_version"]),
+        policy_hash=str(start["policy_hash"]),
+        harness_version=str(start["harness_version"]),
+        validator_version=str(start["validator_version"]),
+        image_digest=str(start["image_digest"]),
+        seccomp_profile_hash=str(start["seccomp_profile_hash"]),
+        sandbox_profile_version=str(start["sandbox_profile_version"]),
+        entrypoint_sha256=str(start["entrypoint_sha256"]),
+        status=status,
+        reason_code=(
+            str(terminal["reason_code"])
+            if terminal is not None and terminal["reason_code"] is not None
+            else None
+        ),
+        started_at_ms=int(start["started_at"]),
+        ended_at_ms=int(terminal["ended_at"]) if terminal is not None else None,
+        duration_ms=int(terminal["duration_ms"]) if terminal is not None else None,
+        exit_code=int(terminal["exit_code"])
+        if terminal and terminal["exit_code"] is not None
+        else None,
+        stdout_sha256=str(terminal["stdout_sha256"])
+        if terminal and terminal["stdout_sha256"] is not None
+        else None,
+        stderr_sha256=str(terminal["stderr_sha256"])
+        if terminal and terminal["stderr_sha256"] is not None
+        else None,
+        stdout_bytes=int(terminal["stdout_bytes"]) if terminal is not None else 0,
+        stderr_bytes=int(terminal["stderr_bytes"]) if terminal is not None else 0,
     )
 
 

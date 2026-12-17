@@ -98,7 +98,7 @@ def test_migration_upgrade_from_0011_preserves_snapshot_history(tmp_path: Path) 
 
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0024_skill_approval_gate"
+            "0025_skill_execution_runtime"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM project_profiles").fetchone()[0] == 0
