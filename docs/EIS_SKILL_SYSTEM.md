@@ -1,7 +1,7 @@
 # EIS Skill System
 
-Version: 1.4 (M4 A5 gate, T2 runtime, skill API)
-Status: Baseline plus implemented M4 foundations through ADR-074 (packages, activation pointers, grants, T2 evidence, built-ins/invocations, digest-bound A5 activation gate, explicit bounded T2 executable invocation, and bearer-authenticated read-only inspection, declarative pointer lifecycle and user grant/revoke APIs); M4 remains in progress: broader lifecycle/mutation API, any project-scoped activation/approval model, and skill evolution/metrics remain.
+Version: 1.5 (M4 software acceptance, A5 gate, T2 runtime, skill API)
+Status: Baseline plus implemented M4 foundations through ADR-074 (packages, activation pointers, grants, T2 evidence, built-ins/invocations, digest-bound A5 activation gate, explicit bounded T2 executable invocation, and bearer-authenticated read-only inspection, declarative pointer lifecycle and user grant/revoke APIs); M4 software acceptance is passed per [M4_ACCEPTANCE_MATRIX.md](M4_ACCEPTANCE_MATRIX.md); optional API extensions and project-scoped activation remain future extensions, and skill evolution/outcome metrics remain under M8.
 Related: [EIS_SKILL_EVOLUTION.md](EIS_SKILL_EVOLUTION.md), [EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md), [EIS_SECURITY_ARCHITECTURE.md](EIS_SECURITY_ARCHITECTURE.md), [EIS_ARCHITECTURE_DECISIONS.md](EIS_ARCHITECTURE_DECISIONS.md)
 
 ---
