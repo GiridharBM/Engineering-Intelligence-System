@@ -1,7 +1,7 @@
 # EIS Agent Architecture
 
-Version: 1.0 (M0 baseline)
-Status: Baseline
+Version: 1.1 (M5 role foundation)
+Status: Baseline plus the M5 specialist role-registry and typed delegation-contract foundation (ADR-077); no specialist executes yet
 Related: [EIS_AGENT_RUNTIME_DESIGN.md](EIS_AGENT_RUNTIME_DESIGN.md), [EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md), [EIS_SKILL_SYSTEM.md](EIS_SKILL_SYSTEM.md)
 
 ---

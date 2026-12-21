@@ -86,7 +86,8 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-073 | Digest-bound A5 approval gate for executable-trust skill activation (scope-consistent global pointer, invocation still disabled) | Accepted |
 | ADR-074 | Explicit bounded executable-trust skill invocation in T2: rechecked A5/pointer/grants/policy, filtered disposable project copy, hash-only records, never auto-retry | Accepted |
 | ADR-075 | Bearer-authenticated declarative skill activation and pointer lifecycle API reusing CLI services and existing policy/audit gates | Accepted |
-| ADR-076 | Narrow bearer-authenticated user capability grant/revoke API reusing grant services and policy/audit gates | Accepted |
+| ADR-076 | Narrow bearer-authenticated user grant/revoke API reusing grant services and policy/audit gates | Accepted |
+| ADR-077 | Specialist role registry, capability ceilings and typed delegation contracts (contracts only) | Accepted |
 
 ---
 
@@ -1133,6 +1134,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Responses expose only grant ID, skill name/version, package ID/hash, principal `user`, bounded capability identifiers, status and expiry. Package text, quarantine/absolute paths, policy contents, credentials, audit payloads and sentinels never appear in responses, errors or structured logs. Broken chains or failing audit sinks roll back grant/revoke state with 503. Grant listing and `effective` checks stay CLI-only.
 
 **Consequences.** The one local human principal can grant and revoke narrowly scoped capability sets over the authenticated API while preserving ADR-070's least-privilege semantics and ADR-073/074's executable limits. M4 remains in progress: broader grant inspection, project-scoped authority, skill evolution and metrics are still open.
+
+---
+
+## ADR-077 — Specialist role registry, capability ceilings and typed delegation contracts
+
+**Status:** Accepted 2026-12-21.
+
+**Context.** M5 requires role-scoped delegation with typed outputs and evidence aggregation, bounded by the existing policy engine, model gateway and audit chain. The first slice must establish the smallest safe foundation for all six specialist roles (Debugging, Security, Testing, Architecture, Release, Knowledge) without executing specialists, persisting delegations or building automatic orchestration, and without letting model output change a role definition.
+
+**Decision.**
+- **Immutable versioned roles.** `eis.core.specialists` defines exactly six roles with a name, version, purpose, bounded instructions, an explicit permitted-capability tuple and hard delegation limits (depth, child tasks, steps, tokens, deadline). The registry is built and self-validated at import, is read-only, and role records are frozen. A role resolves only by exact name (or exact `eis.<name>` agent form); unknown, case-varied and wildcard values are rejected.
+- **No privilege in a role.** Permitted capabilities must come from a fixed role-capability allowlist; wildcard, malformed, unknown and reserved capabilities are rejected. The reserved set includes user-delegated and runtime-only authority (for example `project.write`, `project.delete`, `git.write`, `git.push`, `secret.read`, `policy.write`, `approval.grant`, `skill.install`, `skill.revoke`, `artifact.export`, `task.run`, `model.invoke`, any `net.egress`), reusing the skill reserved set.
+- **Ceiling is a triple intersection.** `effective_role_capabilities` returns role-permitted ∩ caller-effective ∩ policy allow, evaluated per capability for the exact `agent:eis.<role>` principal on an explicit scoped `Resource`. Caller capabilities are validated (wildcard, malformed and reserved values rejected), and capabilities outside the role's permit set can never be added. Policy evaluation here is pure; runtime actions still pass through the recorded `PolicyService`.
+- **Strict typed delegation contracts.** A request has exact keys for delegation/task IDs, role, objective, project scope, constraints (read-only flag, steps, tokens, deadline, allowed skill references), expected output schema and depth. Unknown fields and any role-override field (`capabilities`, `instructions`, `principal`, `ceiling`, `permissions`, `policy`, `agent_id`, `role_config`) are rejected with a content-free code. Constraints may not exceed the role's limits; depth is at most 1 and the child-depth helper refuses further delegation. A role may not exceed its child-task budget.
+- **Typed results with evidence rules.** A result binds its delegation ID and role, and carries status, summary, claims (kind `fact`/`hypothesis`/`recommendation`, statement, evidence references, confidence, uncertainty), ranked hypotheses with a discriminating check, proposed actions, limitations, dissent and usage. A `fact` without evidence is rejected; a `hypothesis` must carry an uncertainty label. Evidence references are opaque ID-shaped values, never paths or URLs. Usage may not exceed the request's hard budgets. Malformed, unknown-field or oversized payloads fail safely with content-free codes before any content is echoed.
+- **Shared gateway and policy, advisory guidance only.** `eis ask --role <role>` runs under the role's agent principal through the same `ModelGateway`, consent gate, policy engine, tool registry and approval boundary; role instructions are added as a bounded, redacted system message wrapped as guidance that grants no tools or authority. Model output is never parsed into role configuration. `eis role list|show|validate` inspect roles only and execute nothing.
+- **Contracts only.** No specialist is executed by the role registry, no delegation is persisted, and no automatic multi-agent orchestration exists in this slice. Audit-failure atomicity for role-scoped tasks is inherited from the existing runtime.
+
+**Consequences.** All six roles have validated, immutable, least-privilege configurations and strict request/result contracts that later slices can use for delegation persistence, evidence aggregation, conflict resolution and role-specific workflows. Specialists remain configured roles, not autonomous authority (ADR-011). M5 is not complete: automatic delegation, persistence/UI timeline, evidence aggregation, conflict resolution and the role-specific golden workflows remain.
 
 ---
 

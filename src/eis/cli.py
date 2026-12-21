@@ -130,6 +130,7 @@ from eis.core.skill_runtime import (
     SkillRuntimeError,
     invoke_executable_skill,
 )
+from eis.core.specialists import SpecialistError, get_role, list_roles
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
     PolicyEngine,
@@ -200,6 +201,10 @@ app.add_typer(session_app, name="session")
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
 app.add_typer(plan_app, name="plan")
+role_app = typer.Typer(
+    no_args_is_help=True, help="Inspect specialist role definitions (never executes)."
+)
+app.add_typer(role_app, name="role")
 
 
 def _load_settings() -> Settings:
@@ -2583,18 +2588,64 @@ def plan_run(
         raise typer.Exit(1)
 
 
+@role_app.command("list")
+def role_list() -> None:
+    """List the six versioned specialist roles and their ceilings."""
+    for role in list_roles():
+        typer.echo(
+            f"{role.name} version={role.version} principal={role.principal} "
+            f"capabilities={','.join(role.permitted_capabilities)} "
+            f"max_steps={role.limits.max_steps} max_tokens={role.limits.max_tokens} "
+            f"deadline_seconds={role.limits.deadline_seconds} "
+            f"max_child_tasks={role.limits.max_child_tasks}"
+        )
+
+
+@role_app.command("show")
+def role_show(name: str = typer.Argument(...)) -> None:
+    """Show one bounded role configuration."""
+    try:
+        role = get_role(name)
+    except SpecialistError as exc:
+        typer.echo(f"role_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"name={role.name} version={role.version} principal={role.principal}")
+    typer.echo(f"purpose={role.purpose}")
+    typer.echo(f"capabilities={','.join(role.permitted_capabilities)}")
+    typer.echo(
+        f"limits depth={role.limits.max_depth} children={role.limits.max_child_tasks} "
+        f"steps={role.limits.max_steps} tokens={role.limits.max_tokens} "
+        f"deadline_seconds={role.limits.deadline_seconds}"
+    )
+
+
+@role_app.command("validate")
+def role_validate(name: str = typer.Argument(...)) -> None:
+    """Validate one role configuration without printing instructions."""
+    try:
+        role = get_role(name)
+    except SpecialistError as exc:
+        typer.echo(f"role_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"role={role.name} version={role.version} valid=true")
+
+
 @app.command("ask")
 def ask(
     goal: str = typer.Argument(..., help="Task objective; it is stored locally."),
     session_id: str | None = typer.Option(None, help="Resume an existing session."),
     project_id: str | None = typer.Option(None, help="Registered project ID for a new session."),
     fake: bool = typer.Option(False, "--fake", help="Use a deterministic local smoke response."),
+    role: str | None = typer.Option(
+        None, "--role", help="Run as one of the six specialist roles (guidance only)."
+    ),
     policy_file: Path | None = typer.Option(  # noqa: B008
         None, exists=True, dir_okay=False, resolve_path=True
     ),
 ) -> None:
     """Submit one bounded task plan; --fake makes no model-provider request."""
     try:
+        selected_role = get_role(role) if role is not None else None
         runtime = _session_runtime(policy_file, fake_provider=fake)
         if session_id is None:
             session = runtime.create_session(title="CLI ask", project_id=project_id, actor="cli")
@@ -2606,8 +2657,16 @@ def ask(
             if project_id is not None and project_id != existing_session.project_id:
                 raise RuntimeStateError("project ID does not match the selected session")
             selected_session = session_id
-        task = runtime.create_task(selected_session, goal, actor="cli")
+        task = runtime.create_task(
+            selected_session,
+            goal,
+            actor="cli",
+            principal=selected_role.principal if selected_role is not None else None,
+        )
         outcome = asyncio.run(runtime.run_plan(task.task_id))
+    except SpecialistError as exc:
+        typer.echo(f"role_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
     except (
         ConfigurationError,
         PolicyError,
@@ -2618,6 +2677,8 @@ def ask(
         typer.echo(f"ask_error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"session_id={selected_session}")
+    if selected_role is not None:
+        typer.echo(f"role={selected_role.name} principal={selected_role.principal}")
     typer.echo(_task_summary(outcome.task))
     if outcome.approval_id is not None:
         typer.echo(
