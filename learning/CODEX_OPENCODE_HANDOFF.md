@@ -1686,4 +1686,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** automatic delegation, delegation persistence and UI timeline, evidence aggregation, conflict resolution and full role-specific workflows. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (appended after push).**
+**Hosted result (feature commit `ac5b187`):** run `50829466478` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
