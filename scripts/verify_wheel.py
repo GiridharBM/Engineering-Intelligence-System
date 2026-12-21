@@ -48,6 +48,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0023_skill_invocations.py",
     "eis/storage/migrations/versions/0024_skill_approval_gate.py",
     "eis/storage/migrations/versions/0025_skill_execution_runtime.py",
+    "eis/storage/migrations/versions/0026_specialist_delegations.py",
     "eis/core/skill_activation.py",
     "eis/core/skill_runtime.py",
     "eis/core/skill_grants.py",

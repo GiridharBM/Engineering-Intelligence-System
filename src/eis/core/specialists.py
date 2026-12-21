@@ -443,7 +443,7 @@ def role_guidance(role: SpecialistRole) -> str:
 def effective_role_capabilities(
     role_name: str,
     *,
-    caller_capabilities: Sequence[object],
+    caller_capabilities: Iterable[object],
     engine: PolicyEngine,
     resource: Resource,
 ) -> frozenset[str]:
