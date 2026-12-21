@@ -1,7 +1,7 @@
 # EIS Agent Architecture
 
 Version: 1.1 (M5 role foundation)
-Status: Baseline plus the M5 specialist role-registry/typed delegation-contract foundation (ADR-077) and durable bounded delegation execution (ADR-078); no automatic delegation or primary synthesis yet
+Status: Baseline plus the M5 specialist role-registry/typed delegation-contract foundation (ADR-077) durable bounded delegation execution (ADR-078) and explicit primary synthesis with conflict preservation (ADR-079); no automatic delegation yet
 Related: [EIS_AGENT_RUNTIME_DESIGN.md](EIS_AGENT_RUNTIME_DESIGN.md), [EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md), [EIS_SKILL_SYSTEM.md](EIS_SKILL_SYSTEM.md)
 
 ---

@@ -89,6 +89,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-076 | Narrow bearer-authenticated user grant/revoke API reusing grant services and policy/audit gates | Accepted |
 | ADR-077 | Specialist role registry, capability ceilings and typed delegation contracts (contracts only) | Accepted |
 | ADR-078 | Durable append-only specialist delegation records and bounded execution through the existing gateway/policy/audit | Accepted |
+| ADR-079 | Primary synthesis with deterministic evidence aggregation, preserved conflicts/dissent and restart-safe validated results | Accepted |
 
 ---
 
@@ -1173,6 +1174,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Narrow CLI.** `eis delegation run|status|list|recover`; run prints only safe metadata, and `--show-summary` prints the validated simplified summary and ranked hypothesis checks explicitly labeled untrusted.
 
 **Consequences.** Specialist delegation is now durable, bounded, policy-resolved and auditable through the existing runtime infrastructure without adding orchestration or new authority. Task-state integration, automatic delegation, primary synthesis, evidence aggregation, conflict resolution and UI timelines remain for later slices; M5 is not complete.
+
+---
+
+## ADR-079 — Primary synthesis with deterministic evidence aggregation and preserved conflicts
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** ADR-078 records specialist delegation lifecycles with hashes only: the validated result exists in memory during a run but is not available after a restart. M5 also requires the primary to synthesize specialist results, aggregate evidence, and preserve disagreement instead of silently choosing a winner. This slice must address result availability explicitly, stay within the existing policy/consent/redaction/gateway/budget boundaries, and leave automatic delegation and UI timelines for later.
+
+**Decision.**
+- **Private validated results, restart-safe.** Migration `0027_primary_synthesis` adds `specialist_delegation_results` (append-only, no audit copy) written in the same transaction as the terminal delegation event. It stores only the canonical validated result JSON, bound to delegation ID, parent task, role/version and the terminal `result_sha256`. After restart, synthesis re-reads a result only when its recomputed hash equals both the stored hash and the terminal event hash; a missing row yields a safe `results_unavailable` state, a hash mismatch yields `result_tampered`, and neither path resends a specialist request.
+- **Untrusted, revalidated association.** Every stored result is re-parsed with the ADR-077 contract and bound to its parent task, delegation ID, role name and recorded budget. Mismatched IDs, invalid payloads, unsupported evidence-free facts and over-budget usage fail closed with content-free codes.
+- **Deterministic aggregation.** Evidence references are validated and deduplicated into one entry per reference with sorted source roles and delegation IDs. Claims merge only when kind and statement are identical (union evidence, maximum confidence, all uncertainties, all sources); hypotheses merge only when statement and discriminating check are identical, then rank by confidence, original rank and text with explicit confidence and uncertainty. Hypotheses are never promoted to facts.
+- **Conflicts and dissent are preserved.** Claims that share an evidence reference but differ in kind or statement become unresolved conflict records with every statement, source, confidence and a non-resolving note. Explicit specialist dissent is retained separately with its source role. No record is dropped or averaged.
+- **Policy, consent, gateway and budget boundaries.** A fresh recorded `task.run` allow for the parent principal on the global resource is required before any synthesis row. Deterministic aggregation calls no model. An optional bounded overview goes through the existing `ModelGateway`/consent/redaction path with an explicit token budget (default 256, maximum 512) and 60-second deadline; its output must be plain bounded text and is never treated as authority. Summary text is not persisted (hash only) and prints only when explicitly requested.
+- **Append-only, audit-atomic lifecycle.** `synthesis_events` stores start/terminal rows with input hash, result and aggregate counts, summary flag, output/summary hashes, policy binding and status. Terminal requires a matching start; update/delete are blocked; a partial unique index makes a completed synthesis idempotent for the same parent, input set and summary flag. Start and terminal rows commit atomically with content-free `synthesis_started`/`synthesis_terminated` audit events; audit failure rolls back. An orphaned start is marked `synthesis_unverified` only by explicit `eis synthesis recover`, never resent.
+- **Narrow CLI.** `eis synthesis run|status|list|recover`. Default output is metadata only; aggregated statements and the optional model overview print only under explicit flags, bounded and labeled untrusted.
+
+**Consequences.** Restart-safe synthesis over validated specialist results exists with deterministic evidence and conflict preservation, without automatic delegation or orchestration. A real evidence-ledger resolver, task-state integration, primary plan synthesis and UI timelines remain future work; M5 is not complete.
 
 ---
 

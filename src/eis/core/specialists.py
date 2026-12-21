@@ -273,6 +273,13 @@ def _confidence(value: object) -> float:
     return number
 
 
+def validate_evidence_ref(value: object) -> str:
+    """Evidence references are opaque bounded IDs, never paths or URLs."""
+    if not isinstance(value, str) or not _EVIDENCE_REF_RE.fullmatch(value):
+        raise SpecialistError("invalid_evidence_ref")
+    return value
+
+
 def _evidence_refs(value: object, *, required: bool) -> tuple[str, ...]:
     items = _sequence(value, code="invalid_evidence_ref")
     if len(items) > MAX_EVIDENCE_REFS:
@@ -281,9 +288,7 @@ def _evidence_refs(value: object, *, required: bool) -> tuple[str, ...]:
         raise SpecialistError("evidence_required")
     cleaned: list[str] = []
     for item in items:
-        if not isinstance(item, str) or not _EVIDENCE_REF_RE.fullmatch(item):
-            raise SpecialistError("invalid_evidence_ref")
-        cleaned.append(item)
+        cleaned.append(validate_evidence_ref(item))
     if len(set(cleaned)) != len(cleaned):
         raise SpecialistError("invalid_evidence_ref")
     return tuple(cleaned)

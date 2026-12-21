@@ -138,6 +138,7 @@ class DelegationFinish:
     response_sha256: str | None = None
     response_bytes: int | None = None
     result_sha256: str | None = None
+    result_payload: str | None = None
     steps_used: int | None = None
     tokens_used: int | None = None
     tool_calls: int | None = None
@@ -203,9 +204,12 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _canonical_result_json(result: DelegationResult) -> str:
+    return json.dumps(asdict(result), sort_keys=True, separators=(",", ":"), default=str)
+
+
 def _canonical_result_hash(result: DelegationResult) -> str:
-    payload = json.dumps(asdict(result), sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical_result_json(result).encode("utf-8")).hexdigest()
 
 
 def _resources(request: DelegationRequest) -> list[Resource]:
@@ -312,6 +316,7 @@ def _finish(
     response_sha256: str | None = None,
     response_bytes: int | None = None,
     result_sha256: str | None = None,
+    result_payload: str | None = None,
     steps: int | None = None,
     tokens: int | None = None,
     tool_calls: int | None = None,
@@ -325,6 +330,7 @@ def _finish(
         response_sha256=response_sha256,
         response_bytes=response_bytes,
         result_sha256=result_sha256,
+        result_payload=result_payload,
         steps_used=steps,
         tokens_used=tokens,
         tool_calls=tool_calls,
@@ -509,6 +515,7 @@ async def run_delegation(
             response_sha256=response_hash,
             response_bytes=response_bytes,
             result_sha256=_canonical_result_hash(result),
+            result_payload=_canonical_result_json(result),
             steps=result.usage.steps,
             tokens=result.usage.tokens,
             tool_calls=result.usage.tool_calls,
