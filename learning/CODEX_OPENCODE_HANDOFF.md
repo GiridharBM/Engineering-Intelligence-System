@@ -1667,4 +1667,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining:** M4 software acceptance is passed. Optional extensions and project-scoped activation are future work; skill evolution/outcome metrics are M8. M1 real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (appended after push).**
+**Hosted result (audit commit `ea508c9`):** run `50814322467` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, which ran the real Linux T2 skill evaluation and executable skill invocation. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
