@@ -43,6 +43,13 @@ from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_l
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.consent import ConsentGate
+from eis.core.delegation import (
+    DelegationError,
+    DelegationRecord,
+    delegation_summary,
+    recover_delegation,
+    run_delegation,
+)
 from eis.core.ecs import (
     IncidentScoreRecord,
     TargetApplicability,
@@ -57,6 +64,7 @@ from eis.core.incidents import (
     record_incident_verification,
     search_incident_knowledge,
 )
+from eis.core.model_gateway import ModelGateway
 from eis.core.obsidian import (
     ExportResult,
     ObsidianError,
@@ -76,6 +84,7 @@ from eis.core.project_scans import (
     derive_project_profile,
 )
 from eis.core.project_tools import ReadOnlyProjectTools, ToolRequestError, parse_tool_call
+from eis.core.redaction import redact_text
 from eis.core.repo_detector import DETECTOR_VERSION, detect_project
 from eis.core.repo_manifests import PARSER_VERSION, parse_project_manifests
 from eis.core.repo_walker import WalkConfig, WalkError
@@ -130,7 +139,12 @@ from eis.core.skill_runtime import (
     SkillRuntimeError,
     invoke_executable_skill,
 )
-from eis.core.specialists import SpecialistError, get_role, list_roles
+from eis.core.specialists import (
+    DelegationConstraints,
+    SpecialistError,
+    get_role,
+    list_roles,
+)
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
     PolicyEngine,
@@ -144,6 +158,7 @@ from eis.storage.approvals import ApprovalStore
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.consents import ConsentStore
 from eis.storage.db import default_database
+from eis.storage.delegations import SqliteDelegationStore
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.incidents import IncidentStore
 from eis.storage.obsidian import ObsidianProjectionStore
@@ -205,6 +220,10 @@ role_app = typer.Typer(
     no_args_is_help=True, help="Inspect specialist role definitions (never executes)."
 )
 app.add_typer(role_app, name="role")
+delegation_app = typer.Typer(
+    no_args_is_help=True, help="Run and inspect bounded specialist delegations."
+)
+app.add_typer(delegation_app, name="delegation")
 
 
 def _load_settings() -> Settings:
@@ -2586,6 +2605,137 @@ def plan_run(
             typer.echo("model_generated_plan_end")
     if outcome.task.state == "failed":
         raise typer.Exit(1)
+
+
+def _delegation_store() -> SqliteDelegationStore:
+    return SqliteDelegationStore(default_database(load_settings(require_provider=False)))
+
+
+def _delegation_context(
+    policy_file: Path | None,
+) -> tuple[
+    SqliteDelegationStore, SessionTaskStore, PolicyService, PolicyEngine, ModelGateway | None
+]:
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+    engine = PolicyEngine(selected)
+    policy = PolicyService(engine, SqlitePolicyDecisionSink(database))
+    gateway = build_sqlite_gateway(settings) if settings.provider_config is not None else None
+    return SqliteDelegationStore(database), SessionTaskStore(database), policy, engine, gateway
+
+
+def _echo_delegation(record: DelegationRecord) -> None:
+    typer.echo(delegation_summary(record))
+
+
+@delegation_app.command("run")
+def delegation_run(
+    parent_task_id: str = typer.Argument(...),
+    role: str = typer.Option(..., "--role", help="One of the six specialist role names."),
+    objective: str = typer.Option(..., "--objective", help="Bounded analysis objective."),
+    project: list[str] = typer.Option([], "--project"),  # noqa: B008
+    max_steps: int | None = typer.Option(None, min=1, max=40),
+    max_tokens: int | None = typer.Option(None, min=1, max=200_000),
+    deadline_seconds: int | None = typer.Option(None, min=1, max=3_600),
+    skill: list[str] = typer.Option([], "--skill"),  # noqa: B008
+    show_summary: bool = typer.Option(
+        False, "--show-summary", help="Print the validated specialist summary (untrusted)."
+    ),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Run one explicit, bounded specialist delegation for an existing parent task."""
+    try:
+        selected = get_role(role)
+        constraints = DelegationConstraints(
+            read_only=True,
+            max_steps=max_steps if max_steps is not None else selected.limits.max_steps,
+            max_tokens=max_tokens if max_tokens is not None else selected.limits.max_tokens,
+            deadline_seconds=(
+                deadline_seconds
+                if deadline_seconds is not None
+                else selected.limits.deadline_seconds
+            ),
+            allowed_skills=tuple(skill),
+        )
+        store, tasks, policy, engine, gateway = _delegation_context(policy_file)
+        if gateway is None:
+            raise DelegationError("provider_unavailable")
+        outcome = asyncio.run(
+            run_delegation(
+                store,
+                tasks,
+                policy,
+                engine,
+                gateway,
+                parent_task_id,
+                role_name=role,
+                objective=objective,
+                project_scope=tuple(project),
+                constraints=constraints,
+            )
+        )
+    except (DelegationError, SpecialistError) as exc:
+        typer.echo(f"delegation_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    except (
+        ConfigurationError,
+        PolicyError,
+        AuditIntegrityError,
+        RuntimeStateError,
+    ) as exc:
+        typer.echo(f"delegation_error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    _echo_delegation(outcome.record)
+    if show_summary and outcome.result is not None:
+        typer.echo("specialist_summary_begin (untrusted model output)")
+        typer.echo(_proposal_preview(redact_text(outcome.result.summary)))
+        for item in outcome.result.hypotheses:
+            check = _proposal_preview(redact_text(item.discriminating_check))
+            typer.echo(
+                f"hypothesis rank={item.rank} confidence={item.confidence:.2f} check={check}"
+            )
+        typer.echo("specialist_summary_end")
+
+
+@delegation_app.command("status")
+def delegation_status(delegation_id: str = typer.Argument(...)) -> None:
+    """Show one delegation's safe lifecycle metadata."""
+    try:
+        _echo_delegation(_delegation_store().get_delegation(delegation_id))
+    except ValueError as exc:
+        typer.echo(f"delegation_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+@delegation_app.command("list")
+def delegation_list(
+    parent_task: str | None = typer.Option(None, "--parent-task"),
+    limit: int = typer.Option(50, min=1, max=100),
+) -> None:
+    """List delegation records without prompts or model output."""
+    try:
+        records = _delegation_store().list_delegations(parent_task_id=parent_task, limit=limit)
+    except ValueError as exc:
+        typer.echo(f"delegation_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not records:
+        typer.echo("delegations=none")
+        return
+    for record in records:
+        _echo_delegation(record)
+
+
+@delegation_app.command("recover")
+def delegation_recover(delegation_id: str = typer.Argument(...)) -> None:
+    """Explicitly mark an orphaned run unverified; never resends the request."""
+    try:
+        _echo_delegation(recover_delegation(_delegation_store(), delegation_id))
+    except ValueError as exc:
+        typer.echo(f"delegation_error: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 @role_app.command("list")

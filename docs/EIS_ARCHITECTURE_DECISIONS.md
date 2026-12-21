@@ -88,6 +88,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-075 | Bearer-authenticated declarative skill activation and pointer lifecycle API reusing CLI services and existing policy/audit gates | Accepted |
 | ADR-076 | Narrow bearer-authenticated user grant/revoke API reusing grant services and policy/audit gates | Accepted |
 | ADR-077 | Specialist role registry, capability ceilings and typed delegation contracts (contracts only) | Accepted |
+| ADR-078 | Durable append-only specialist delegation records and bounded execution through the existing gateway/policy/audit | Accepted |
 
 ---
 
@@ -1153,6 +1154,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Contracts only.** No specialist is executed by the role registry, no delegation is persisted, and no automatic multi-agent orchestration exists in this slice. Audit-failure atomicity for role-scoped tasks is inherited from the existing runtime.
 
 **Consequences.** All six roles have validated, immutable, least-privilege configurations and strict request/result contracts that later slices can use for delegation persistence, evidence aggregation, conflict resolution and role-specific workflows. Specialists remain configured roles, not autonomous authority (ADR-011). M5 is not complete: automatic delegation, persistence/UI timeline, evidence aggregation, conflict resolution and the role-specific golden workflows remain.
+
+---
+
+## ADR-078 — Durable specialist delegation records and bounded execution
+
+**Status:** Accepted 2026-12-21.
+
+**Context.** ADR-077 defined six immutable specialist roles and strict delegation request/result contracts but executed and persisted nothing. The next slice needs one explicit delegation from a parent task to one specialist role, resolved permissions and budgets, execution through the existing model gateway and consent checks, and durable append-only lifecycle records that survive crashes without silently resending requests.
+
+**Decision.**
+- **Explicit single delegation, depth 1.** `run_delegation` takes an existing parent task and exactly one role. A missing or cancelled parent is denied, and a parent whose principal is itself a specialist is denied because specialists cannot delegate further in v1. There is no automatic delegation, primary synthesis or UI timeline in this slice.
+- **Re-resolved permissions and recorded policy on every delegation.** The ADR-077 request contract validates the role, objective, project scope, constraints (never above the role's limits) and depth. For every scoped resource (each project, or `global`), the effective set is the role ceiling intersected with the caller's (parent principal's) policy-allowed capabilities and the role principal's policy allow. An empty set denies before any record or provider call. A fresh recorded `PolicyService` decision for `task.run` by the role principal on the scoped resource must also allow; default-deny blocks the delegation.
+- **Execution through the existing gateway.** The specialist runs through the same `ModelGateway`, consent gate, egress audit and redaction as the task runtime, with `max_tokens` from the request and an `asyncio.wait_for` deadline. No tools, project content, package code or filesystem access are involved; the objective is the only private input and is redacted.
+- **Typed, untrusted result.** The response is parsed with the ADR-077 strict result contract and bound to the request: facts require evidence references, hypotheses require an uncertainty label, dissent/limitations/confidence are preserved, and usage may not exceed the request budget. Raw model output is never stored in delegation records, audit events or default CLI output.
+- **Append-only lifecycle records.** Migration `0026_specialist_delegations` adds `specialist_delegation_events` with `started`/`terminated` rows bound to parent task, role name/version/principal, effective-capability hash and count, budgets, policy decision/version/hash, input hash/bytes, request hash, response/result hashes and usage. Objective text, prompts, model output and evidence statements are absent. Triggers prevent update/delete and reject a terminal row without a matching start.
+- **Atomic audit and explicit recovery.** The start row and `specialist_delegation_started` audit event commit in one immediate transaction; the terminal row and `specialist_delegation_terminated` event commit in another. Audit failure rolls both back. A terminal audit failure leaves the start row; an orphan is marked `delegation_unverified` only by explicit `eis delegation recover <id>`, which never resends the request. Cancellation records a `cancelled` terminal. No automatic retry or duplicate provider call exists.
+- **Narrow CLI.** `eis delegation run|status|list|recover`; run prints only safe metadata, and `--show-summary` prints the validated simplified summary and ranked hypothesis checks explicitly labeled untrusted.
+
+**Consequences.** Specialist delegation is now durable, bounded, policy-resolved and auditable through the existing runtime infrastructure without adding orchestration or new authority. Task-state integration, automatic delegation, primary synthesis, evidence aggregation, conflict resolution and UI timelines remain for later slices; M5 is not complete.
 
 ---
 
