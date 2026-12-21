@@ -199,6 +199,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Acceptance.** A debugging task delegates, returns ranked hypotheses with discriminating checks, and the primary synthesises without hiding disagreements.
 
+**First slice implemented (2026-12-21).** Specialist role foundation (ADR-077): `eis.core.specialists` defines six immutable versioned role configurations (Debugging, Security, Testing, Architecture, Release, Knowledge) with bounded advisory guidance, explicit least-privilege capability ceilings and hard delegation limits; strict typed delegation request/result contracts reject unknown roles, wildcard/reserved capabilities, role-override fields, depth beyond 1, child-task budget overruns, over-budget usage, evidence-free facts and unlabeled hypotheses, and treat all specialist output as untrusted bounded data. `eis role list|show|validate` inspect roles, and `eis ask --role <role>` runs under the role agent principal through the existing gateway, consent, policy and approval boundary with guidance that grants no authority. No specialist execution, delegation persistence or automatic orchestration is added; M5 remains in progress.
+
 ---
 
 ## M6 — Security and Execution Hardening

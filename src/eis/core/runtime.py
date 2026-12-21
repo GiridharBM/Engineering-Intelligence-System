@@ -63,6 +63,7 @@ from eis.core.skill_invocations import (
     effective_capability_hash,
     safe_failed_reason,
 )
+from eis.core.specialists import role_guidance, specialist_role_for_principal
 from eis.policy import Action, PolicyContext, PolicyRequest, Principal, Resource
 
 SessionStatus = Literal["active", "idle", "closed"]
@@ -596,6 +597,9 @@ class SessionTaskRuntime:
         messages: list[ChatMessage] = [ChatMessage(role="system", content=SYSTEM_PROMPT)]
         if skill is not None:
             messages.append(ChatMessage(role="system", content=_skill_guidance(skill)))
+        role = specialist_role_for_principal(running.principal)
+        if role is not None:
+            messages.append(ChatMessage(role="system", content=redact_text(role_guidance(role))))
         messages.append(ChatMessage(role="user", content=redact_text(running.goal)))
         deadline = time.monotonic() + RUN_WALL_TIME_SECONDS
         seen_calls: set[str] = set()
@@ -973,13 +977,14 @@ class SessionTaskRuntime:
                 self._fail(running, "provider_unavailable", usage=_run_usage(0, 0, {}))
             )
 
-        request = CompletionRequest(
-            messages=(
-                ChatMessage(role="system", content=PLAN_SYSTEM_PROMPT),
-                ChatMessage(role="user", content=redact_text(running.goal)),
-            ),
-            max_tokens=self._max_tokens,
-        )
+        plan_messages: list[ChatMessage] = [ChatMessage(role="system", content=PLAN_SYSTEM_PROMPT)]
+        plan_role = specialist_role_for_principal(running.principal)
+        if plan_role is not None:
+            plan_messages.append(
+                ChatMessage(role="system", content=redact_text(role_guidance(plan_role)))
+            )
+        plan_messages.append(ChatMessage(role="user", content=redact_text(running.goal)))
+        request = CompletionRequest(messages=tuple(plan_messages), max_tokens=self._max_tokens)
         request_hash = request.request_hash
         try:
             response = await asyncio.wait_for(
