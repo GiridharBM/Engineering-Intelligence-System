@@ -366,8 +366,29 @@ def test_wrong_pointer_expiry_and_revocation_take_effect(
     again = client.post(f"/api/v1/skills/revoke-grant/{grant_id}", headers=AUTH)
     assert again.status_code == 200 and again.json()["status"] == "revoked"
     assert effective_capabilities(store, engine, NAME, "user") == frozenset()
+
+    # The API can only revoke the authenticated local user's own grants.
+    other = CliRunner().invoke(
+        cli_app,
+        [
+            "skill",
+            "grant",
+            v2.package_id,
+            "--principal",
+            "agent:reviewer",
+            "--capability",
+            "project.read",
+            "--policy",
+            str(policy_path),
+        ],
+    )
+    assert other.exit_code == 0, other.output
+    other_id = other.output.split("grant_id=")[1].split()[0]
+    denied = client.post("/api/v1/skills/revoke-grant", json={"grant_id": other_id}, headers=AUTH)
+    assert denied.status_code == 404 and denied.json()["detail"] == "grant_not_found"
+    assert store.get_grant(other_id).status == "active"
     assert AuditChainStore(database).status().ok
-    for response in (granted, stale, revoked, again):
+    for response in (granted, stale, revoked, again, denied):
         _safe_assert(response.text, tmp_path, quarantine)
 
 
