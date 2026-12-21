@@ -145,6 +145,13 @@ from eis.core.specialists import (
     get_role,
     list_roles,
 )
+from eis.core.synthesis import (
+    SynthesisError,
+    SynthesisRecord,
+    recover_synthesis,
+    synthesis_summary,
+    synthesize_delegations,
+)
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.policy import (
     PolicyEngine,
@@ -169,6 +176,7 @@ from eis.storage.project_roots import ProjectRootStore
 from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
 from eis.storage.skills import SkillPackageStore
+from eis.storage.synthesis import SqliteSynthesisStore
 
 app = typer.Typer(no_args_is_help=True, help="Local-first engineering intelligence.")
 consent_app = typer.Typer(no_args_is_help=True, help="Manage durable provider consent.")
@@ -224,6 +232,10 @@ delegation_app = typer.Typer(
     no_args_is_help=True, help="Run and inspect bounded specialist delegations."
 )
 app.add_typer(delegation_app, name="delegation")
+synthesis_app = typer.Typer(
+    no_args_is_help=True, help="Synthesize validated specialist results (never delegates)."
+)
+app.add_typer(synthesis_app, name="synthesis")
 
 
 def _load_settings() -> Settings:
@@ -2735,6 +2747,144 @@ def delegation_recover(delegation_id: str = typer.Argument(...)) -> None:
         _echo_delegation(recover_delegation(_delegation_store(), delegation_id))
     except ValueError as exc:
         typer.echo(f"delegation_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+def _synthesis_store() -> SqliteSynthesisStore:
+    return SqliteSynthesisStore(default_database(load_settings(require_provider=False)))
+
+
+def _synthesis_context(
+    policy_file: Path | None,
+) -> tuple[
+    SqliteSynthesisStore,
+    SqliteDelegationStore,
+    SessionTaskStore,
+    PolicyService,
+    ModelGateway | None,
+]:
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+    engine = PolicyEngine(selected)
+    policy = PolicyService(engine, SqlitePolicyDecisionSink(database))
+    gateway = build_sqlite_gateway(settings) if settings.provider_config is not None else None
+    return (
+        SqliteSynthesisStore(database),
+        SqliteDelegationStore(database),
+        SessionTaskStore(database),
+        policy,
+        gateway,
+    )
+
+
+def _echo_synthesis(record: SynthesisRecord) -> None:
+    typer.echo(synthesis_summary(record))
+
+
+@synthesis_app.command("run")
+def synthesis_run(
+    parent_task_id: str = typer.Argument(...),
+    role: list[str] = typer.Option([], "--role"),  # noqa: B008
+    summarize: bool = typer.Option(
+        False, "--summarize", help="Add one bounded model overview through the gateway."
+    ),
+    summary_max_tokens: int = typer.Option(256, min=1, max=512),
+    show_details: bool = typer.Option(
+        False, "--show-details", help="Print bounded aggregated statements (untrusted)."
+    ),
+    show_summary: bool = typer.Option(False, "--show-summary"),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Explicitly synthesize one parent task's validated specialist results."""
+    try:
+        store, delegations, tasks, policy, gateway = _synthesis_context(policy_file)
+        outcome = asyncio.run(
+            synthesize_delegations(
+                store,
+                delegations,
+                tasks,
+                policy,
+                parent_task_id,
+                roles=tuple(role) if role else None,
+                gateway=gateway,
+                summarize=summarize,
+                summary_max_tokens=summary_max_tokens,
+            )
+        )
+    except (SynthesisError, ValueError) as exc:
+        code = getattr(exc, "code", None) or str(exc)
+        typer.echo(f"synthesis_error: {code}", err=True)
+        raise typer.Exit(1) from None
+    except (ConfigurationError, PolicyError, AuditIntegrityError) as exc:
+        typer.echo(f"synthesis_error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    _echo_synthesis(outcome.record)
+    aggregate = outcome.aggregate
+    if show_details and aggregate is not None:
+        for evidence_item in aggregate.evidence:
+            typer.echo(
+                f"evidence ref={evidence_item.reference} "
+                f"sources={','.join(evidence_item.sources)} "
+                f"delegations={','.join(evidence_item.delegation_ids)}"
+            )
+        for hypothesis in aggregate.hypotheses:
+            check = _proposal_preview(redact_text(hypothesis.discriminating_check))
+            typer.echo(
+                f"hypothesis rank={hypothesis.rank} confidence={hypothesis.confidence:.2f} "
+                f"sources={','.join(hypothesis.sources)} check={check}"
+            )
+        for label, records in (("conflict", aggregate.conflicts), ("dissent", aggregate.dissent)):
+            for conflict in records:
+                statement = _proposal_preview(redact_text(" | ".join(conflict.statements)))
+                typer.echo(
+                    f"{label} kind={conflict.kind} sources={','.join(conflict.sources)} "
+                    f"evidence={','.join(conflict.evidence_refs) or 'none'} "
+                    f"statements={statement}"
+                )
+    if show_summary and outcome.summary is not None:
+        typer.echo("synthesis_summary_begin (untrusted model output)")
+        typer.echo(_proposal_preview(redact_text(outcome.summary)))
+        typer.echo("synthesis_summary_end")
+
+
+@synthesis_app.command("status")
+def synthesis_status(synthesis_id: str = typer.Argument(...)) -> None:
+    """Show one synthesis record's safe metadata."""
+    try:
+        _echo_synthesis(_synthesis_store().get_synthesis(synthesis_id))
+    except ValueError as exc:
+        typer.echo(f"synthesis_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+@synthesis_app.command("list")
+def synthesis_list(
+    parent_task: str | None = typer.Option(None, "--parent-task"),
+    limit: int = typer.Option(50, min=1, max=100),
+) -> None:
+    """List synthesis records without statements or model output."""
+    try:
+        records = _synthesis_store().list_syntheses(parent_task_id=parent_task, limit=limit)
+    except ValueError as exc:
+        typer.echo(f"synthesis_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not records:
+        typer.echo("syntheses=none")
+        return
+    for record in records:
+        _echo_synthesis(record)
+
+
+@synthesis_app.command("recover")
+def synthesis_recover(synthesis_id: str = typer.Argument(...)) -> None:
+    """Explicitly mark an orphaned synthesis unverified; never resends a request."""
+    try:
+        _echo_synthesis(recover_synthesis(_synthesis_store(), synthesis_id))
+    except ValueError as exc:
+        typer.echo(f"synthesis_error: {exc}", err=True)
         raise typer.Exit(1) from None
 
 

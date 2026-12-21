@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import uuid
@@ -240,6 +241,29 @@ class SqliteDelegationStore:
                     finish.ended_at_ms - int(start["started_at"]),
                 ),
             )
+            if finish.result_sha256 is not None:
+                payload = finish.result_payload
+                if payload is None:
+                    raise ValueError("missing_result_payload")
+                if hashlib.sha256(payload.encode("utf-8")).hexdigest() != finish.result_sha256:
+                    raise ValueError("result_hash_mismatch")
+                connection.execute(
+                    """
+                    INSERT INTO specialist_delegation_results
+                        (delegation_id, parent_task_id, role_name, role_version,
+                         result_sha256, payload_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        finish.delegation_id,
+                        start["parent_task_id"],
+                        start["role_name"],
+                        start["role_version"],
+                        finish.result_sha256,
+                        payload,
+                        finish.ended_at_ms,
+                    ),
+                )
             self._chain.append_in(
                 connection,
                 event_type="specialist_delegation_terminated",
@@ -285,6 +309,30 @@ class SqliteDelegationStore:
                 (delegation_id,),
             ).fetchone()
         return self._record_from_rows(start, terminal)
+
+    def get_result_payload(self, delegation_id: str) -> str:
+        """Return the stored validated result only if it matches the terminal hash."""
+        if not isinstance(delegation_id, str) or not _DELEGATION_RE.fullmatch(delegation_id):
+            raise ValueError("delegation_not_found")
+        with self._database.session() as connection:
+            terminal = connection.execute(
+                "SELECT result_sha256 FROM specialist_delegation_events "
+                "WHERE delegation_id = ? AND phase = 'terminated'",
+                (delegation_id,),
+            ).fetchone()
+            if terminal is None:
+                raise ValueError("delegation_not_found")
+            row = connection.execute(
+                "SELECT * FROM specialist_delegation_results WHERE delegation_id = ?",
+                (delegation_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("result_unavailable")
+        payload = str(row["payload_json"])
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        if digest != str(row["result_sha256"]) or digest != str(terminal["result_sha256"]):
+            raise ValueError("result_tampered")
+        return payload
 
     def list_delegations(
         self, *, parent_task_id: str | None = None, limit: int = 100
