@@ -1802,7 +1802,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining:** dashboard/UI timeline (M10); external operator items (branch protection, real S3 Object Lock retention).
 
-**Hosted result (appended after push).**
+**Hosted result (feature commit `168a2a2`):** run `51041544289` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had both macOS test jobs cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 
 ---
