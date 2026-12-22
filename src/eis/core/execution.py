@@ -658,9 +658,11 @@ class _WindowsJob:
             return None
         try:
             import ctypes
-            from ctypes import wintypes
 
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            win_dll = getattr(ctypes, "WinDLL", None)
+            if win_dll is None:
+                return None
+            kernel32 = win_dll("kernel32", use_last_error=True)
             handle = kernel32.CreateJobObjectW(None, None)
             if not handle:
                 return None
@@ -682,13 +684,13 @@ class _WindowsJob:
                 _fields_ = [
                     ("PerProcessUserTimeLimit", ctypes.c_int64),
                     ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD),
+                    ("LimitFlags", ctypes.c_uint32),
                     ("MinimumWorkingSetSize", ctypes.c_size_t),
                     ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
                     ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32),
                 ]
 
             class _ExtendedLimits(ctypes.Structure):
