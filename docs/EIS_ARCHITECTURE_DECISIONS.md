@@ -98,6 +98,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-085 | Centralized egress authorization with address pinning and a content-free audited ledger | Accepted |
 | ADR-086 | Hardened T1 process-tree termination with bounded escalation and platform limitation reporting | Accepted |
 | ADR-087 | Consistent private-by-default approval review summaries with pre-decision material validation | Accepted |
+| ADR-088 | Incident-response runbook and bounded isolated restore drills | Accepted |
 
 ---
 
@@ -1345,6 +1346,22 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - No automatic approval, execution or permission expansion is introduced.
 
 **Consequences.** Approval review is consistent and private by default across the CLI and API, and decisions fail closed on stale or incomplete material. Raw policy text, paths and content stay behind explicit local actions.
+
+---
+
+## ADR-088 — Incident-response runbook and isolated restore drills
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** M6 requires an incident-response runbook and a repeatable restore drill. ADR-084 delivered verified backup and non-overwriting restore, but no drill command and no documented response procedure. A drill must never mutate the live database or repair evidence.
+
+**Decision.**
+- `docs/INCIDENT_RESPONSE_RUNBOOK.md` covers audit tampering, compromised credentials, suspicious egress, failed sandbox isolation, corrupted databases and interrupted execution, each with detection, containment, evidence preservation, recovery and verification, plus first-15-minutes, restore, platform-limitation and operator-responsibility sections.
+- `eis backup drill <backup>` restores one verified backup into an isolated temporary destination (never the live data directory), re-verifies the restored tree (manifest hashes, managed artifact hashes, SQLite integrity, foreign keys, audit-chain continuity, head/count/migration binding), and removes the temporary tree. It is bounded to 4 GiB of backup input and a 600 s deadline, reports `cleanup_failed` when removal fails, and never repairs or rewrites evidence.
+- Drill output is safe metadata only (status, database hash, artifact/audit counts, migration head, duration). Because the live database must not change, drill evidence is not written to the live audit chain; an optional `--report` writes a private `eis-drill-v1` JSON file with `O_EXCL` 0600 that survives restart.
+- Existing backup/restore behavior is unchanged.
+
+**Consequences.** Operators have a repeatable, isolated drill and a response runbook. The real external anchor backend, branch protection and the executed monthly drill remain operator items; M6 is not complete.
 
 ---
 

@@ -1898,3 +1898,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, broader approval UX beyond this slice, egress UI. **M6 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 sixth slice: incident response and isolated restore drills)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-083-087, the M6 baseline, the backup/restore tooling, integrity monitor, egress controls and security docs. Reused the ADR-084 verified backup/restore path for a drill that restores into an isolated temporary destination, never the live database, and never repairs evidence; because a drill must not mutate the live database, drill evidence is an optional private report file rather than a live audit-chain write.
+
+**Implemented:** `docs/INCIDENT_RESPONSE_RUNBOOK.md` (ADR-088) with first-15-minutes guidance and playbooks for audit tampering, compromised credentials, suspicious egress, failed sandbox isolation, corrupted databases and interrupted execution, each covering detection, containment, evidence preservation, recovery and verification, plus restore procedure, Windows/platform limitations and operator responsibilities. `eis.core.backup.run_restore_drill` and `write_drill_report` plus CLI `eis backup drill <backup> [--report]`: restores a verified backup into a unique isolated temp destination, re-verifies the restored tree (manifest and managed-artifact hashes, SQLite integrity, foreign keys, audit-chain continuity, head/count/migration binding), bounds input to 4 GiB and 600 s, always removes the temporary tree (reporting `cleanup_failed` when removal fails), and returns only status, database hash, artifact/audit counts, migration head and duration. The optional `eis-drill-v1` report is written `O_EXCL` 0600 and survives restart. Existing backup/restore behavior is unchanged.
+
+**Tests and docs:** `tests/test_backup_restore.py` grew to 12 tests (four added) covering a successful drill with committed WAL data and an unchanged live database/audit head, corrupt database/manifest/missing-artifact rejection with no leftover drill directories, interrupted drill and cleanup-failure handling, and CLI output plus private report persistence with safe errors. Added ADR-088 and updated the M6 baseline, roadmap, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** focused backup/drill suite -> **12 passed**; full `pytest -q` -> **763 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 208 files already formatted; `mypy src` -> 120 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit, wheel verification and Markdown links verified before the commit.
+
+**Remaining M6:** real external anchor backend, executed monthly drill (operator), broader approval UX, egress UI. **M6 remains in progress.**
+
+**Hosted result (appended after push).**

@@ -22,6 +22,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -71,6 +72,21 @@ class BackupManifest:
     audit_head_hash: str
     audit_event_count: int
     migration_head: str
+
+
+MAX_DRILL_SECONDS = 600
+MAX_DRILL_BYTES = 4 * 1024 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class RestoreDrillResult:
+    status: str
+    database_sha256: str
+    artifact_count: int
+    audit_event_count: int
+    migration_head: str
+    duration_ms: int
+    completed_at_ms: int
 
 
 @dataclass(frozen=True)
@@ -521,3 +537,67 @@ def restore_backup(
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def _backup_size(root: Path) -> int:
+    total = 0
+    for file in _walk_files(root):
+        total += file.stat().st_size
+        if total > MAX_DRILL_BYTES:
+            raise BackupError("drill_too_large")
+    return total
+
+
+def run_restore_drill(
+    backup_dir: Path,
+    *,
+    live_data_dir: Path | None = None,
+    now_ms: int | None = None,
+) -> RestoreDrillResult:
+    """Restore one backup into an isolated temporary destination and verify it.
+
+    Never touches the live database or repairs evidence. The temporary tree is
+    always removed; a failed removal is reported as `cleanup_failed`.
+    """
+    started = time.monotonic()
+    root = _real_directory(backup_dir)
+    _backup_size(root)
+    destination = Path(tempfile.gettempdir()) / f".eis-drill-{uuid.uuid4().hex}"
+    if destination.exists():
+        raise BackupError("destination_exists")
+    try:
+        verification = restore_backup(root, destination, live_data_dir=live_data_dir)
+        if time.monotonic() - started > MAX_DRILL_SECONDS:
+            raise BackupError("drill_timeout")
+        verify_backup(destination)
+    finally:
+        shutil.rmtree(destination, ignore_errors=True)
+    if destination.exists():
+        raise BackupError("cleanup_failed")
+    return RestoreDrillResult(
+        status="completed",
+        database_sha256=verification.database_sha256,
+        artifact_count=verification.artifact_count,
+        audit_event_count=verification.audit_event_count,
+        migration_head=verification.migration_head,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        completed_at_ms=now_ms if now_ms is not None else _now_ms(),
+    )
+
+
+def write_drill_report(path: Path, result: RestoreDrillResult) -> None:
+    """Write one private drill report (never overwrites)."""
+    if not isinstance(result, RestoreDrillResult):
+        raise BackupError("invalid_drill")
+    path = Path(path)
+    if path.exists():
+        raise BackupError("destination_exists")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"drill": asdict(result), "version": "eis-drill-v1"}, sort_keys=True, indent=2
+    ).encode("utf-8")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())

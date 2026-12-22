@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -19,6 +20,7 @@ from eis.core.backup import (
     BackupError,
     create_backup,
     restore_backup,
+    run_restore_drill,
     verify_backup,
 )
 from eis.core.integrity import IntegrityError, require_integrity
@@ -330,3 +332,131 @@ def test_cli_backup_create_verify_restore_and_safe_output(
     assert "backup_error: artifact_hash_mismatch" in failed.output
     assert str(tmp_path) not in failed.output
     assert MARKER not in failed.output
+
+
+def _drill_dirs() -> set[Path]:
+    import tempfile
+
+    return set(Path(tempfile.gettempdir()).glob(".eis-drill-*"))
+
+
+def test_restore_drill_verifies_isolated_copy_with_wal(tmp_path: Path) -> None:
+    database, data = _live(tmp_path)
+    writer = sqlite3.connect(database.path)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE wal_probe (value TEXT)")
+        writer.execute("INSERT INTO wal_probe VALUES ('drill-marker')")
+        writer.commit()
+        backup = tmp_path / "backup"
+        create_backup(database, data, backup)
+        before_dirs = _drill_dirs()
+        live_hash = hashlib.sha256(database.path.read_bytes()).hexdigest()
+        audit_head = AuditChainStore(database).status().head_hash
+        result = run_restore_drill(backup, live_data_dir=data, now_ms=5_000)
+        assert result.status == "completed"
+        assert result.completed_at_ms == 5_000
+        assert result.audit_event_count == 2
+        assert result.artifact_count == 0
+        assert len(result.database_sha256) == 64
+        assert _drill_dirs() == before_dirs
+        assert hashlib.sha256(database.path.read_bytes()).hexdigest() == live_hash
+        assert AuditChainStore(database).status().head_hash == audit_head
+    finally:
+        writer.close()
+
+
+def test_restore_drill_rejects_corrupt_backups(tmp_path: Path) -> None:
+    database, data = _live(tmp_path)
+    before = _drill_dirs()
+    backup = tmp_path / "backup"
+    create_backup(database, data, backup)
+    (backup / "db" / "eis.sqlite3").write_bytes(b"broken")
+    with pytest.raises(BackupError) as exc:
+        run_restore_drill(backup, live_data_dir=data)
+    assert exc.value.code == "artifact_hash_mismatch"
+
+    manifest_backup = tmp_path / "manifest"
+    create_backup(database, data, manifest_backup)
+    payload = json.loads((manifest_backup / "manifest.json").read_text(encoding="utf-8"))
+    payload["audit_head_hash"] = "a" * 64
+    (manifest_backup / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(BackupError) as exc:
+        run_restore_drill(manifest_backup, live_data_dir=data)
+    assert exc.value.code == "audit_head_mismatch"
+
+    missing_backup = tmp_path / "missing"
+    create_backup(database, data, missing_backup)
+    (missing_backup / "db" / "eis.sqlite3").unlink()
+    with pytest.raises(BackupError) as exc:
+        run_restore_drill(missing_backup, live_data_dir=data)
+    assert exc.value.code == "artifact_missing"
+    assert _drill_dirs() == before
+
+
+def test_restore_drill_interrupted_and_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database, data = _live(tmp_path)
+    backup = tmp_path / "backup"
+    create_backup(database, data, backup)
+    before = _drill_dirs()
+    import eis.core.backup as backup_module
+
+    original_verify = backup_module.verify_backup
+    calls = {"count": 0}
+
+    def flaky(path: Path):
+        calls["count"] += 1
+        if calls["count"] >= 2:
+            raise BackupError("artifact_hash_mismatch")
+        return original_verify(path)
+
+    monkeypatch.setattr(backup_module, "verify_backup", flaky)
+    with pytest.raises(BackupError):
+        run_restore_drill(backup, live_data_dir=data)
+    assert _drill_dirs() == before
+
+    monkeypatch.setattr(backup_module, "verify_backup", original_verify)
+    monkeypatch.setattr(backup_module.shutil, "rmtree", lambda *args, **kwargs: None)
+    with pytest.raises(BackupError) as exc:
+        run_restore_drill(backup, live_data_dir=data)
+    assert exc.value.code == "cleanup_failed"
+    leftovers = _drill_dirs() - before
+    for leftover in leftovers:
+        import shutil as real_shutil
+
+        real_shutil.rmtree(leftover, ignore_errors=True)
+
+
+def test_restore_drill_cli_and_private_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EIS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("EIS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("EIS_DISABLE_DOTENV", "1")
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    AuditChainStore(database).append(
+        event_type="test_event",
+        actor="test",
+        subject_type="test",
+        subject_id="sub",
+        payload={"marker": MARKER},
+    )
+    backup = tmp_path / "backup"
+    assert runner.invoke(app, ["backup", "create", str(backup)]).exit_code == 0
+    report = tmp_path / "drill.json"
+    done = runner.invoke(app, ["backup", "drill", str(backup), "--report", str(report)])
+    assert done.exit_code == 0, done.output
+    assert "drill status=completed" in done.output
+    assert str(tmp_path) not in done.output
+    assert MARKER not in done.output
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["drill"]["status"] == "completed"
+    assert payload["version"] == "eis-drill-v1"
+    assert str(tmp_path) not in report.read_text(encoding="utf-8")
+    repeated = runner.invoke(app, ["backup", "drill", str(backup), "--report", str(report)])
+    assert repeated.exit_code == 1
+    assert "backup_error: destination_exists" in repeated.output
