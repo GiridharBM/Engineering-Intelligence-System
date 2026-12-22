@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypedDict, cast
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from eis import __version__
 from eis.config import ConfigurationError, Settings, load_settings
 from eis.core.api_auth import load_or_create_token, token_matches
+from eis.core.approval_review import build_approval_review
 from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
@@ -161,6 +162,36 @@ class ApprovalSummary(BaseModel):
     summary: str
     expires_at_ms: int
     request_digest: str
+    risk_class: str | None = None
+    expired: bool = False
+    reversible: bool | None = None
+    backup_status: str | None = None
+    material_complete: bool | None = None
+    requires_confirmation: bool | None = None
+    policy_decision_id: str | None = None
+
+
+class _ApprovalReviewFields(TypedDict):
+    risk_class: str
+    expired: bool
+    reversible: bool
+    backup_status: str
+    material_complete: bool
+    requires_confirmation: bool
+    policy_decision_id: str
+
+
+def _approval_review_fields(record: ApprovalRecord) -> _ApprovalReviewFields:
+    review = build_approval_review(record)
+    return _ApprovalReviewFields(
+        risk_class=review.risk_class,
+        expired=review.expiry_state == "expired",
+        reversible=review.reversible,
+        backup_status=review.backup_status,
+        material_complete=review.material_complete,
+        requires_confirmation=review.requires_confirmation,
+        policy_decision_id=review.policy_decision_id,
+    )
 
 
 class ApprovalDetail(ApprovalSummary):
@@ -1416,6 +1447,7 @@ def create_app(
                 summary=record.summary,
                 expires_at_ms=record.expires_at_ms,
                 request_digest=record.request_digest,
+                **_approval_review_fields(record),
             )
             for record in records
         ]
@@ -1438,6 +1470,7 @@ def create_app(
             expires_at_ms=record.expires_at_ms,
             request_digest=record.request_digest,
             diff_text=record.diff_text or "",
+            **_approval_review_fields(record),
         )
 
     @app.post(
@@ -1494,6 +1527,7 @@ def create_app(
                 summary=updated.summary,
                 expires_at_ms=updated.expires_at_ms,
                 request_digest=updated.request_digest,
+                **_approval_review_fields(updated),
             )
         _, sessions, gateway, record = execution_gateway(approval_id)
         try:
@@ -1526,6 +1560,7 @@ def create_app(
             summary=updated.summary,
             expires_at_ms=updated.expires_at_ms,
             request_digest=updated.request_digest,
+            **_approval_review_fields(updated),
         )
 
     @app.post(

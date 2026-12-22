@@ -34,6 +34,12 @@ from eis.config import (
     load_settings,
 )
 from eis.core.api_auth import load_or_create_token, rotate_token
+from eis.core.approval_review import (
+    ApprovalReview,
+    bounded_diff,
+    build_approval_review,
+    require_review_ready,
+)
 from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_anchor import (
     AnchorUnavailable,
@@ -3436,27 +3442,46 @@ def approval_list() -> None:
         )
 
 
-@approval_app.command("show")
-def approval_show(approval_id: str = typer.Argument(...)) -> None:
-    """Display the exact diff and digest that a user can approve."""
-    database = default_database(load_settings(require_provider=False))
-    record = ApprovalStore(database).get(approval_id)
+def _approval_record(approval_id: str) -> ApprovalRecord:
+    record = ApprovalStore(default_database(load_settings(require_provider=False))).get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)
         raise typer.Exit(1)
+    return record
+
+
+def _echo_review(review: ApprovalReview) -> None:
+    typer.echo(review.summary_line())
+
+
+@approval_app.command("show")
+def approval_show(approval_id: str = typer.Argument(...)) -> None:
+    """Private-by-default review summary; use `approval review` for target material."""
+    record = _approval_record(approval_id)
+    _echo_review(build_approval_review(record))
+    if record.decision_note:
+        typer.echo(f"decision_note={record.decision_note}")
+
+
+@approval_app.command("review")
+def approval_review(
+    approval_id: str = typer.Argument(...),
+    full_diff: bool = typer.Option(
+        False, "--full-diff", help="Print the full stored diff instead of the bounded preview."
+    ),
+) -> None:
+    """Explicit local review of the exact target and a bounded diff."""
+    record = _approval_record(approval_id)
+    review = build_approval_review(record)
+    _echo_review(review)
+    typer.echo(f"target={record.resource}")
     if record.action == "skill.install":
         _echo_skill_activation_approval(record)
         return
-    typer.echo(
-        f"approval_id={record.approval_id} status={record.status} action={record.action}\n"
-        f"task_id={record.task_id or 'none'}\n"
-        f"on_behalf_of={record.on_behalf_of} resource={record.resource}\n"
-        f"summary={record.summary}\nexpires_at_ms={record.expires_at_ms}\n"
-        f"digest={record.request_digest}\nrisk_class={record.risk_class}\n"
-        + (f"decision_note={record.decision_note}\n" if record.decision_note else "")
-        + "--- diff ---\n"
-        + (record.diff_text or "")
-    )
+    diff, truncated = bounded_diff(record)
+    typer.echo(f"diff_truncated={str(truncated and not full_diff).lower()}")
+    typer.echo("--- diff ---")
+    typer.echo((record.diff_text or "") if full_diff else diff)
 
 
 @approval_app.command("grant")
@@ -3478,6 +3503,12 @@ def approval_grant(
     if digest != record.request_digest:
         typer.echo("approval_error: digest mismatch", err=True)
         raise typer.Exit(1)
+    review = build_approval_review(record)
+    try:
+        require_review_ready(review)
+    except ApprovalError as exc:
+        typer.echo(f"approval_error: {exc}", err=True)
+        raise typer.Exit(1) from None
     if record.action == "skill.install":
         _echo_skill_activation_approval(record)
         if not typer.confirm(
@@ -3506,12 +3537,15 @@ def approval_grant(
             raise typer.Exit(1) from None
         typer.echo(f"approval_id={updated.approval_id} status={updated.status}")
         return
-    typer.echo(
-        f"Reviewing approval {approval_id} for {record.resource}\n"
-        f"summary={record.summary}\ndigest={record.request_digest}\n--- diff ---\n"
-        + (record.diff_text or "")
-    )
-    if not typer.confirm(f"Grant this exact A3 project write? digest={record.request_digest}"):
+    _echo_review(review)
+    typer.echo(f"target={record.resource}")
+    diff, truncated = bounded_diff(record)
+    typer.echo(f"diff_truncated={str(truncated).lower()}")
+    typer.echo("--- diff ---")
+    typer.echo(diff)
+    if not typer.confirm(
+        f"Grant this exact {record.risk_class} {record.action}? digest={record.request_digest}"
+    ):
         raise typer.Exit(1)
     project_id, _ = _approval_project_path(record.resource)
     try:
