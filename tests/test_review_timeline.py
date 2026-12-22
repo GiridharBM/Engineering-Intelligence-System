@@ -26,7 +26,11 @@ from eis.core.policy_service import PolicyService
 from eis.core.review_records import ReviewRoleDecision
 from eis.core.runtime import SessionTaskRuntime
 from eis.core.specialists import parse_delegation_result
-from eis.core.synthesis import SynthesisFinish, SynthesisStart
+from eis.core.synthesis import (
+    SynthesisFinish,
+    SynthesisStart,
+    rebuild_synthesis_aggregate,
+)
 from eis.core.timeline import TimelineError, build_timeline
 from eis.policy import Policy, PolicyEngine
 from eis.storage.audit import SqliteAuditSink
@@ -235,7 +239,14 @@ def _seed_delegation(
     return delegation_id
 
 
-def _seed_synthesis(fixture: _Fixture, suffix: str, *, input_hash: str | None = None) -> str:
+def _seed_synthesis(
+    fixture: _Fixture,
+    suffix: str,
+    *,
+    input_hash: str | None = None,
+    output_sha256: str = "c" * 64,
+    leave_running: bool = False,
+) -> str:
     synthesis_id = "syn_" + suffix * 32
     started = _next(fixture)
     fixture.syntheses.record_synthesis_start(
@@ -256,12 +267,14 @@ def _seed_synthesis(fixture: _Fixture, suffix: str, *, input_hash: str | None = 
             started_at_ms=started,
         )
     )
+    if leave_running:
+        return synthesis_id
     fixture.syntheses.record_synthesis_terminal(
         SynthesisFinish(
             synthesis_id=synthesis_id,
             status="completed",
             reason_code="completed",
-            output_sha256="c" * 64,
+            output_sha256=output_sha256,
             ended_at_ms=started + 1,
         )
     )
@@ -405,9 +418,16 @@ def test_conflicts_hypotheses_and_dissent_remain_visible(tmp_path: Path) -> None
         statement="A dependency is vulnerable",
         hypothesis_statement="Vulnerable dependency",
     )
-    _seed_synthesis(fixture, "9")
+    aggregate = rebuild_synthesis_aggregate(
+        fixture.delegations, fixture.task_id, resolver=_resolver(fixture)
+    )
+    synthesis_id = _seed_synthesis(fixture, "9", output_sha256=aggregate.output_sha256)
     page = _timeline(fixture, limit=50)
-    entries = [entry for entry in page.entries if entry.kind == "synthesis_terminated"]
+    entries = [
+        entry
+        for entry in page.entries
+        if entry.kind == "synthesis_terminated" and entry.synthesis_id == synthesis_id
+    ]
     assert len(entries) == 1
     entry = entries[0]
     assert entry.aggregate_status == "available"
@@ -419,6 +439,15 @@ def test_conflicts_hypotheses_and_dissent_remain_visible(tmp_path: Path) -> None
     assert len(entry.conflicts[0].statements) == 2
     assert len(entry.dissent) == 2
     assert all(item.status == "unresolved" for item in entry.dissent)
+
+    stale_id = _seed_synthesis(fixture, "0", input_hash="f" * 64, output_sha256="c" * 64)
+    stale = [
+        item
+        for item in _timeline(fixture, limit=50).entries
+        if item.kind == "synthesis_terminated" and item.synthesis_id == stale_id
+    ]
+    assert stale and stale[0].aggregate_status == "mismatch"
+    assert stale[0].hypotheses == () and stale[0].conflicts == ()
 
 
 def test_partial_failure_cancellation_interrupted_and_missing_records(
@@ -435,6 +464,7 @@ def test_partial_failure_cancellation_interrupted_and_missing_records(
         ),
     )
     running = _seed_delegation(fixture, "b", leave_running=True)
+    running_synthesis = _seed_synthesis(fixture, "f", input_hash="e" * 64, leave_running=True)
     completed = _seed_delegation(fixture, "c")
     with fixture.database.connect() as connection:
         connection.execute("DROP TRIGGER specialist_delegation_results_no_delete")
@@ -461,6 +491,13 @@ def test_partial_failure_cancellation_interrupted_and_missing_records(
         if entry.kind == "delegation_terminated" and entry.delegation_id == completed
     ]
     assert terminated and terminated[0].result_available is False
+    synthesis_started = [
+        entry
+        for entry in page.entries
+        if entry.kind == "synthesis_started" and entry.synthesis_id == running_synthesis
+    ]
+    assert synthesis_started and synthesis_started[0].status == "interrupted"
+    assert synthesis_started[0].reason_code == "awaiting_recovery"
 
 
 def test_invalid_ids_cursors_and_limits(tmp_path: Path) -> None:
