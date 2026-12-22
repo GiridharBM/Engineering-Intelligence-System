@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import hmac
 import importlib
+import os
 import platform
 import re
 import uuid
@@ -315,6 +316,13 @@ def doctor() -> None:
     typer.echo(f"audit_retention_days={settings.audit_retention_days}")
     typer.echo(f"engineering_retention={settings.engineering_retention}")
     typer.echo(f"untrusted_execution={UNTRUSTED_EXECUTION_POLICY}")
+    typer.echo(f"platform={os.name}")
+    typer.echo(f"t1_windows_not_a_security_boundary={str(os.name == 'nt').lower()}")
+    if os.name == "nt":
+        typer.echo(
+            "warning: T1 is not a security boundary on Windows; untrusted content "
+            "requires T2, which is unavailable on this host"
+        )
 
     if not runtime_outside_repository:
         typer.echo("error: runtime data directory is inside the repository", err=True)
@@ -3643,6 +3651,8 @@ def approval_execute(
         f"task_id={completed.task_id if completed is not None else 'none'} "
         f"task_state={completed.state if completed is not None else 'none'}"
     )
+    if os.name == "nt":
+        typer.echo("warning=t1_not_a_security_boundary")
 
 
 def _approval_project_path(resource: str) -> tuple[str, str]:

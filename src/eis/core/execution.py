@@ -572,6 +572,7 @@ def _run_limited(profile: CommandProfile, cwd: Path, *, run_id: str) -> Executio
             close_fds=True,
             start_new_session=True,
         )
+    control = _ProcessControl(process)
     stdout = bytearray()
     stderr = bytearray()
     total_bytes = 0
@@ -595,7 +596,7 @@ def _run_limited(profile: CommandProfile, cwd: Path, *, run_id: str) -> Executio
                 if len(chunk) > remaining:
                     overflow.set()
             if overflow.is_set() and process.poll() is None:
-                _terminate_process(process)
+                control.terminate()
 
     threads = [
         threading.Thread(target=drain, args=(process.stdout, stdout), daemon=True),
@@ -608,18 +609,24 @@ def _run_limited(profile: CommandProfile, cwd: Path, *, run_id: str) -> Executio
         process.wait(timeout=profile.timeout_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _terminate_process(process)
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        control.terminate()
     for thread in threads:
         thread.join(timeout=2)
+    close_error = control.close()
+    cleanup_error = control.cleanup_error or close_error
     truncated = overflow.is_set()
-    error = "timeout" if timed_out else "output_truncated" if truncated else None
+    if cleanup_error is not None:
+        error = "process_cleanup_failed"
+    elif timed_out:
+        error = "timeout"
+    elif truncated:
+        error = "output_truncated"
+    else:
+        error = None
     status: Literal["success", "failed"] = (
-        "success" if process.returncode == 0 and not timed_out and not truncated else "failed"
+        "success"
+        if process.returncode == 0 and not timed_out and not truncated and cleanup_error is None
+        else "failed"
     )
     if status == "failed" and error is None:
         error = "nonzero_exit"
@@ -635,25 +642,168 @@ def _run_limited(profile: CommandProfile, cwd: Path, *, run_id: str) -> Executio
     )
 
 
-def _terminate_process(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
-    try:
-        if os.name == "nt":
-            break_signal = getattr(signal, "CTRL_BREAK_EVENT", None)
-            if break_signal is not None:
-                process.send_signal(break_signal)
+class _WindowsJob:
+    """Kill-on-close Job Object so no child outlives the operation (Windows)."""
+
+    _KILL_ON_JOB_CLOSE = 0x2000
+    _EXTENDED_LIMIT_INFORMATION = 9
+
+    def __init__(self, handle: int, kernel32: object) -> None:
+        self._handle = handle
+        self._kernel32 = kernel32
+
+    @classmethod
+    def assign(cls, process: subprocess.Popen[bytes]) -> _WindowsJob | None:
+        if os.name != "nt":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [
+                    (name, ctypes.c_ulonglong)
+                    for name in (
+                        "ReadOperationCount",
+                        "WriteOperationCount",
+                        "OtherOperationCount",
+                        "ReadTransferCount",
+                        "WriteTransferCount",
+                        "OtherTransferCount",
+                    )
+                ]
+
+            class _BasicLimits(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _ExtendedLimits(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BasicLimits),
+                    ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            limits = _ExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = cls._KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(
+                handle,
+                cls._EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(limits),
+                ctypes.sizeof(limits),
+            ):
+                kernel32.CloseHandle(handle)
+                return None
+            if not kernel32.AssignProcessToJobObject(  # noqa: SLF001
+                handle,
+                int(process._handle),  # type: ignore[attr-defined]
+            ):
+                kernel32.CloseHandle(handle)
+                return None
+            return cls(int(handle), kernel32)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+
+    def terminate(self) -> None:
+        self._kernel32.TerminateJobObject(self._handle, 1)  # type: ignore[attr-defined]
+
+    def close(self) -> None:
+        self._kernel32.CloseHandle(self._handle)  # type: ignore[attr-defined]
+
+
+class _ProcessControl:
+    """Bounded process-tree termination with safe cleanup reporting."""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self._process = process
+        self._lock = threading.Lock()
+        self._job = _WindowsJob.assign(process)
+        self.cleanup_error: str | None = None
+
+    def terminate(self, grace_seconds: float = 2.0) -> str | None:
+        with self._lock:
+            if self._process.poll() is not None:
+                return self.cleanup_error
+            if os.name == "nt":
+                error = self._terminate_windows()
             else:
-                process.terminate()
+                error = self._terminate_posix(grace_seconds)
+            if error is not None and self.cleanup_error is None:
+                self.cleanup_error = error
+            return self.cleanup_error
+
+    def _terminate_windows(self) -> str | None:
+        if self._job is not None:
+            with contextlib.suppress(OSError, AttributeError):
+                self._job.terminate()
         else:
-            kill_group = getattr(os, "killpg", None)
-            kill_signal = getattr(signal, "SIGKILL", None)
-            if kill_group is not None and kill_signal is not None:
-                kill_group(process.pid, kill_signal)
-            else:
-                process.terminate()
-    except (OSError, ValueError):
-        process.terminate()
+            with contextlib.suppress(OSError, ValueError):
+                break_signal = getattr(signal, "CTRL_BREAK_EVENT", None)
+                if break_signal is not None:
+                    self._process.send_signal(break_signal)
+                else:
+                    self._process.terminate()
+        try:
+            self._process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                self._process.kill()
+            try:
+                self._process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                return "process_cleanup_failed"
+        return None
+
+    def _terminate_posix(self, grace_seconds: float) -> str | None:
+        kill_group = getattr(os, "killpg", None)
+        if kill_group is None:
+            with contextlib.suppress(OSError):
+                self._process.terminate()
+                self._process.wait(timeout=grace_seconds)
+            return None if self._process.poll() is not None else "process_cleanup_failed"
+        kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+        for selected in (signal.SIGTERM, kill_signal):
+            try:
+                kill_group(self._process.pid, selected)
+            except ProcessLookupError:
+                return None
+            except OSError:
+                break
+            try:
+                self._process.wait(timeout=grace_seconds)
+                return None
+            except subprocess.TimeoutExpired:
+                continue
+        return "process_cleanup_failed"
+
+    def close(self) -> str | None:
+        with self._lock:
+            if self._job is None:
+                return None
+            try:
+                self._job.close()
+            except OSError:
+                return "process_cleanup_failed"
+            finally:
+                self._job = None
+        return None
 
 
 def _now_ms() -> int:

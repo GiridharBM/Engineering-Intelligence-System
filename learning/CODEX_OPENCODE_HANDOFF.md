@@ -1860,3 +1860,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, Windows limitation warnings, broader approval UX and egress UI. **M6 remains in progress.** M5 software acceptance is passed; M1 external items remain operator/admin verification.
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 fourth slice: hardened T1 process execution)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-009, ADR-044, ADRs 083-085, the M6 baseline, the execution permission model, `execution.py` and `sandbox.py`. Hardened the existing `_run_limited` termination path rather than adding a new executor, preserving fixed argv, no shell, env allowlist, output caps, policy checks and approval binding, and kept the existing fail-closed T2 routing untouched.
+
+**Implemented:** new `_ProcessControl`/`_WindowsJob` in `eis.core.execution` (ADR-086). POSIX keeps the dedicated session/process group and now escalates boundedly: SIGTERM to the group, grace wait, SIGKILL to the group, bounded wait; a survivor yields `process_cleanup_failed`. Windows assigns the child to a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` immediately after spawn when the API is available, terminates the job on timeout/overflow, and closes it at the end so survivors cannot outlive the operation; the fallback is a bounded CTRL_BREAK/terminate/kill sequence. Cleanup failures are stored once and reported as `process_cleanup_failed` with status `failed` and accurate exit status when known. `eis doctor` now prints the platform and whether the Windows T1 boundary limitation applies (with an explicit warning on Windows), and approval-execution output adds `warning=t1_not_a_security_boundary` on Windows. T2 requirements and the no-T1-fallback rule are unchanged.
+
+**Tests and docs:** new `tests/test_process_control.py` (6 tests) covers timeout terminating a real child+grandchild tree (Job Object on Windows, process group on POSIX), bounded output overflow, cleanup-failure reporting, unavailable executable, environment secret exclusion and fixed argv, and doctor platform-limitation output without secrets. Existing T2 fallback tests (`tests/test_t2_sandbox.py`) remain unchanged. Added ADR-086 and updated the M6 baseline, roadmap, security architecture, threat model, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused `tests/test_process_control.py` -> **6 passed**; full `pytest -q` -> **753 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 206 files already formatted; `mypy src` -> 119 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit, wheel verification and Markdown link verification run before the commit.
+
+**Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, broader approval UX and egress UI. **M6 remains in progress.** M5 software acceptance is passed; M1 external items remain operator/admin verification.
+
+**Hosted result (appended after push).**

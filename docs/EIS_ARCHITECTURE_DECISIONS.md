@@ -96,6 +96,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-083 | Bounded local integrity monitor and protected-path gating (no automatic repair) | Accepted |
 | ADR-084 | Verified SQLite backup manifests and staged, non-overwriting restore | Accepted |
 | ADR-085 | Centralized egress authorization with address pinning and a content-free audited ledger | Accepted |
+| ADR-086 | Hardened T1 process-tree termination with bounded escalation and platform limitation reporting | Accepted |
 
 ---
 
@@ -1309,6 +1310,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **T2 unchanged.** Container execution remains network-disabled.
 
 **Consequences.** Provider and PAM egress now pass one least-privilege destination check with SSRF/rebinding resistance and a durable ledger. Operators must add `egress.connect` rules for destinations they intend to allow (default deny); the real external anchor, egress UI and remaining M6 items stay open.
+
+---
+
+## ADR-086 — Hardened T1 process-tree termination
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** ADR-009 defines T1 as subprocess execution with an env allowlist, no shell, timeouts, output caps and process-group kill, and states that T1 on Windows is not a security boundary. The existing implementation killed the direct process or its group without bounded escalation or cleanup-failure reporting, and grandchildren could survive on Windows.
+
+**Decision.**
+- POSIX keeps `start_new_session=True` (dedicated process group) and terminates with SIGTERM to the group, a bounded grace wait, SIGKILL to the group and another bounded wait. A still-live process is reported as `process_cleanup_failed`.
+- Windows assigns the child to a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` immediately after spawn when the API is available, and terminates the job to kill the whole tree; closing the job handle also kills survivors. The fallback is a bounded CTRL_BREAK/terminate/kill sequence. The small assignment race (a grandchild created before job assignment) and platforms without Job Objects remain documented limitations; T1 on Windows is still not a security boundary.
+- Fixed argv, no shell, the environment allowlist, output caps, policy checks and approval binding are unchanged. Termination failures never mask the run: status is `failed` with a safe `process_cleanup_failed` code and the recorded exit status when known.
+- T2 requirements are unchanged and fail closed: an untrusted project or a T2 profile never falls back to T1 (`isolation_unavailable`).
+- `eis doctor` and approval-execution output state the Windows T1 limitation.
+
+**Consequences.** Timeout, cancellation and overflow paths terminate the process tree where the platform supports it, and cleanup failures are visible. T1 remains a containment control, not a Windows security boundary; T2 stays required for untrusted content.
 
 ---
 
