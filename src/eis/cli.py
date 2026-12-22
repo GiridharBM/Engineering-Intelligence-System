@@ -179,6 +179,7 @@ from eis.storage.project_scans import ProjectScanStore
 from eis.storage.sessions import SessionTaskStore
 from eis.storage.skills import SkillPackageStore
 from eis.storage.synthesis import SqliteSynthesisStore
+from eis.storage.task_links import SqliteTaskLinkStore
 
 app = typer.Typer(no_args_is_help=True, help="Local-first engineering intelligence.")
 consent_app = typer.Typer(no_args_is_help=True, help="Manage durable provider consent.")
@@ -557,6 +558,7 @@ def _session_runtime(
         specialist_review=SpecialistReviewConfig(
             delegations=SqliteDelegationStore(database),
             syntheses=SqliteSynthesisStore(database),
+            links=SqliteTaskLinkStore(database),
             evidence_for_task=local_evidence_factory(database),
         ),
     )
@@ -2544,6 +2546,7 @@ def task_status(task_id: str = typer.Argument(...)) -> None:
     try:
         delegations = _delegation_store().list_delegations(parent_task_id=task_id, limit=100)
         syntheses = _synthesis_store().list_syntheses(parent_task_id=task_id, limit=1)
+        links = _task_link_store().list_links(task_id)
     except ValueError:
         return
     if delegations:
@@ -2551,6 +2554,10 @@ def task_status(task_id: str = typer.Argument(...)) -> None:
         typer.echo(delegation_summary(delegations[0]))
     if syntheses:
         typer.echo(synthesis_summary(syntheses[0]))
+    if links:
+        typer.echo(f"review_links={len(links)}")
+        for link in links:
+            typer.echo(f"link kind={link.kind} record_id={link.record_id}")
 
 
 @task_app.command("list")
@@ -2638,6 +2645,10 @@ def plan_run(
 
 def _delegation_store() -> SqliteDelegationStore:
     return SqliteDelegationStore(default_database(load_settings(require_provider=False)))
+
+
+def _task_link_store() -> SqliteTaskLinkStore:
+    return SqliteTaskLinkStore(default_database(load_settings(require_provider=False)))
 
 
 def _delegation_context(
@@ -3002,10 +3013,14 @@ def ask(
     if selected_role is not None:
         typer.echo(f"role={selected_role.name} principal={selected_role.principal}")
     if outcome.specialist_review is not None:
-        roles = ",".join(outcome.specialist_review.roles) or "none"
+        review = outcome.specialist_review
+        roles = ",".join(review.roles) or "none"
         typer.echo(f"specialist_review roles={roles}")
-        if outcome.specialist_review.synthesis is not None:
-            typer.echo(synthesis_summary(outcome.specialist_review.synthesis.record))
+        if review.failed_roles:
+            codes = ",".join(f"{name}:{code}" for name, code in review.failed_roles)
+            typer.echo(f"specialist_review_failed {codes}")
+        if review.synthesis is not None:
+            typer.echo(synthesis_summary(review.synthesis.record))
     elif outcome.specialist_error is not None:
         typer.echo(f"specialist_review=failed code={outcome.specialist_error}")
     typer.echo(_task_summary(outcome.task))
