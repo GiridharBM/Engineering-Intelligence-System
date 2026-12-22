@@ -1,8 +1,8 @@
 # M6 Security and Execution Hardening Baseline
 
-Status: **three slices implemented** (2026-12-22): bounded local integrity monitor
-(ADR-083), verified SQLite backup/restore (ADR-084) and centralized egress authorization
-with a content-free ledger (ADR-085). M6 is not complete. This document inventories the controls that already exist
+Status: **four slices implemented** (2026-12-22): bounded local integrity monitor
+(ADR-083), verified SQLite backup/restore (ADR-084), centralized egress authorization
+with a content-free ledger (ADR-085) and hardened T1 process-tree termination (ADR-086). M6 is not complete. This document inventories the controls that already exist
 and the gaps that remain, with code and test evidence.
 
 Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
@@ -21,7 +21,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 | Control | Implementation | Evidence | Remaining gap |
 |---|---|---|---|
 | T2 Linux container isolation | `src/eis/core/sandbox.py`, `skill_evaluation.py`, `skill_runtime.py` | `tests/test_t2_sandbox.py`; hosted `T2 Linux container (real backend)` job | T2 unavailable on Windows; point-in-time runner evidence, not a compromised-runner/kernel defence |
-| T1 bounded execution | `src/eis/core/execution.py`, sandbox backend | `tests/test_approval_execution.py`, `tests/test_runtime.py` | T1 is not a Windows security boundary (ADR-009) |
+| T1 bounded execution | `src/eis/core/execution.py`, sandbox backend | `tests/test_approval_execution.py`, `tests/test_runtime.py`, `tests/test_process_control.py` | T1 is not a Windows security boundary (ADR-009); Windows tree control depends on Job Objects |
 | Digest-bound approvals (A3/A4/A5) | `src/eis/storage/approvals.py`, `src/eis/core/execution.py`, shared approvals API | `tests/test_api_approvals.py`, `tests/test_approval_execution.py`, `tests/test_skill_activation_approval.py` | Approval UX remains partial |
 | Hash-chained audit log | `src/eis/core/audit_chain.py`, `src/eis/storage/audit_chain.py` | Chain tests across the suite | Verification was write-time only; now also an explicit read-only monitor |
 | External anchor adapter | `src/eis/core/audit_anchor.py`, `audit_anchor_s3.py`, `eis anchor` CLI | `tests/test_audit_anchor.py`, `tests/test_audit_anchor_s3.py`, `tests/test_anchor_cli.py` | No real bucket provisioned or independently verified; external verification reports unavailable |
