@@ -1762,4 +1762,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** conflict-resolution presentation and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (appended after push).**
+**Hosted result (feature commit `0127a84`):** run `50987318981` reached attempts 1-5 `status=completed`, **`conclusion=failure`**: **12/13 jobs passed**, including Ubuntu/Windows 3.11/3.12, macOS 3.12, `security`, `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The `test (macos-latest, 3.11)` job was cancelled by runner capacity with zero steps on every attempt and was rerun five times; earlier commits ran the same job successfully, so this is a runner-capacity outage, not a test failure. The full local suite and the Ubuntu/Windows 3.11 matrices pass. No `.env`, credential, live provider/AWS call or cloud resource was used.
