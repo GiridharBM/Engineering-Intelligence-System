@@ -61,6 +61,7 @@ from eis.core.ecs import (
     TargetApplicability,
     score_incident,
 )
+from eis.core.egress import EgressAuthorizer
 from eis.core.evidence import LocalEvidenceResolver, local_evidence_factory
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
@@ -181,6 +182,7 @@ from eis.storage.audit_chain import AuditChainStore
 from eis.storage.consents import ConsentStore
 from eis.storage.db import SqliteDatabase, default_database
 from eis.storage.delegations import SqliteDelegationStore
+from eis.storage.egress_ledger import SqliteEgressLedger
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.incidents import IncidentStore
 from eis.storage.obsidian import ObsidianProjectionStore
@@ -249,6 +251,10 @@ integrity_app = typer.Typer(
     no_args_is_help=True, help="Bounded local database and audit-chain integrity checks."
 )
 app.add_typer(integrity_app, name="integrity")
+egress_app = typer.Typer(
+    no_args_is_help=True, help="Network egress default-deny status and ledger inspection."
+)
+app.add_typer(egress_app, name="egress")
 backup_app = typer.Typer(
     no_args_is_help=True, help="Create, verify and restore local database backups."
 )
@@ -560,7 +566,7 @@ def _session_runtime(
     gateway = (
         _FakePlanGateway()
         if fake_provider
-        else build_sqlite_gateway(settings)
+        else build_sqlite_gateway(settings, policy=policy)
         if settings.provider_config is not None
         else None
     )
@@ -1593,8 +1599,58 @@ def _pam_authorize(data_class: str) -> None:
     gate.authorize(cast(ModelProviderName, "pam"), cast(DataClass, data_class))
 
 
+def _egress_authorizer(policy_file: Path | None = None) -> EgressAuthorizer:
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
+    policy = PolicyService(PolicyEngine(selected), SqlitePolicyDecisionSink(database))
+    return EgressAuthorizer(
+        policy=policy,
+        consent=ConsentGate(lookup=ConsentStore(database)),
+        ledger=SqliteEgressLedger(database),
+    )
+
+
 def _http_pam_adapter(config: PamConfig) -> HttpPAMAdapter:
-    return HttpPAMAdapter(config, authorize=_pam_authorize)
+    return HttpPAMAdapter(config, authorize=_pam_authorize, egress=_egress_authorizer())
+
+
+@egress_app.command("status")
+def egress_status() -> None:
+    """Show the default-deny egress posture and ledger size only."""
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    entries = SqliteEgressLedger(database).list_entries(limit=100)
+    provider = "configured" if settings.provider_config is not None else "none"
+    typer.echo(
+        f"egress default=deny c3=forbidden non_loopback=https_required "
+        f"loopback=allowed_with_policy provider={provider} ledger_entries={len(entries)}"
+    )
+
+
+@egress_app.command("ledger")
+def egress_ledger(
+    limit: int = typer.Option(20, min=1, max=100),
+) -> None:
+    """Bounded, content-free egress ledger inspection."""
+    entries = SqliteEgressLedger(
+        default_database(load_settings(require_provider=False))
+    ).list_entries(limit=limit)
+    if not entries:
+        typer.echo("egress_entries=none")
+        return
+    for entry in entries:
+        status = "none" if entry.status_code is None else entry.status_code
+        size = "none" if entry.response_bytes is None else entry.response_bytes
+        duration = "none" if entry.duration_ms is None else entry.duration_ms
+        typer.echo(
+            f"egress_id={entry.egress_id} phase={entry.phase} decision={entry.decision} "
+            f"reason={entry.reason_code} scope={entry.scope} "
+            f"scheme={entry.scheme or 'none'} host={entry.host or 'none'} "
+            f"port={entry.port or 0} data_class={entry.data_class} "
+            f"addresses={len(entry.resolved_addresses)} status={status} bytes={size} "
+            f"duration_ms={duration}"
+        )
 
 
 @pam_app.command("status")
@@ -2765,7 +2821,11 @@ def _delegation_context(
     selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
     engine = PolicyEngine(selected)
     policy = PolicyService(engine, SqlitePolicyDecisionSink(database))
-    gateway = build_sqlite_gateway(settings) if settings.provider_config is not None else None
+    gateway = (
+        build_sqlite_gateway(settings, policy=policy)
+        if settings.provider_config is not None
+        else None
+    )
     return SqliteDelegationStore(database), SessionTaskStore(database), policy, engine, gateway
 
 
@@ -2900,7 +2960,11 @@ def _synthesis_context(
     selected = load_policy(policy_file) if policy_file is not None else load_default_policy()
     engine = PolicyEngine(selected)
     policy = PolicyService(engine, SqlitePolicyDecisionSink(database))
-    gateway = build_sqlite_gateway(settings) if settings.provider_config is not None else None
+    gateway = (
+        build_sqlite_gateway(settings, policy=policy)
+        if settings.provider_config is not None
+        else None
+    )
     return (
         SqliteSynthesisStore(database),
         SqliteDelegationStore(database),

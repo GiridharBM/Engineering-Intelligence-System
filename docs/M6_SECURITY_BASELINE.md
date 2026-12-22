@@ -1,7 +1,8 @@
 # M6 Security and Execution Hardening Baseline
 
-Status: **two slices implemented** (2026-12-22): bounded local integrity monitor
-(ADR-083) and verified SQLite backup/restore (ADR-084). M6 is not complete. This document inventories the controls that already exist
+Status: **three slices implemented** (2026-12-22): bounded local integrity monitor
+(ADR-083), verified SQLite backup/restore (ADR-084) and centralized egress authorization
+with a content-free ledger (ADR-085). M6 is not complete. This document inventories the controls that already exist
 and the gaps that remain, with code and test evidence.
 
 Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
@@ -24,7 +25,8 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 | Digest-bound approvals (A3/A4/A5) | `src/eis/storage/approvals.py`, `src/eis/core/execution.py`, shared approvals API | `tests/test_api_approvals.py`, `tests/test_approval_execution.py`, `tests/test_skill_activation_approval.py` | Approval UX remains partial |
 | Hash-chained audit log | `src/eis/core/audit_chain.py`, `src/eis/storage/audit_chain.py` | Chain tests across the suite | Verification was write-time only; now also an explicit read-only monitor |
 | External anchor adapter | `src/eis/core/audit_anchor.py`, `audit_anchor_s3.py`, `eis anchor` CLI | `tests/test_audit_anchor.py`, `tests/test_audit_anchor_s3.py`, `tests/test_anchor_cli.py` | No real bucket provisioned or independently verified; external verification reports unavailable |
-| Provider egress redaction and audit | `src/eis/core/audit.py`, `model_gateway.py`, `redaction.py` | Provider/gateway tests; hosted `privacy` job | General network egress controller and ledger are not implemented |
+| Provider egress redaction and audit | `src/eis/core/audit.py`, `model_gateway.py`, `redaction.py` | Provider/gateway tests; hosted `privacy` job | Redaction remains defence in depth |
+| Centralized egress authorization and ledger | `src/eis/core/egress.py`, `src/eis/storage/egress_ledger.py`, migration `0030`, `eis egress` CLI | `tests/test_egress.py`, `tests/test_pam_adapter.py` | No egress UI; operator must add `egress.connect` policy rules |
 | Project-write backups | `ExecutionGateway` backup directory | `tests/test_approval_execution.py` | Covered by the verified backup/restore slice below |
 | Privacy guard | `eis privacy-check` | Hosted `privacy` job | Pattern-based; defence in depth only |
 | Integrity monitor (this slice) | `src/eis/core/integrity.py`, gating in CLI/API approval paths | `tests/test_integrity.py` | See §2 limits |
@@ -72,7 +74,7 @@ the approval decision/execute API routes. Failures return `integrity_check_faile
 
 - Provision and independently verify a real external anchor backend (operator item).
 - Monthly restore drill executed by the operator (tooling exists in ADR-084).
-- General network egress controller and ledger.
+- Egress operator UX/UI beyond `eis egress status|ledger` (implemented: centralized authorization and ledger, ADR-085).
 - Incident-response runbook.
 - Windows limitation warnings in CLI/operator surfaces.
 - Broader approval UX (CLI/API).

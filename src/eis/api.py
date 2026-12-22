@@ -1021,7 +1021,11 @@ def _runtime(settings: Settings) -> SessionTaskRuntime:
     policy = PolicyService(PolicyEngine(load_default_policy()), SqlitePolicyDecisionSink(database))
     integrity = AuditChainStore(database)
     approvals = ApprovalStore(database)
-    gateway = build_sqlite_gateway(settings) if settings.provider_config is not None else None
+    gateway = (
+        build_sqlite_gateway(settings, policy=policy)
+        if settings.provider_config is not None
+        else None
+    )
     return SessionTaskRuntime(
         SessionTaskStore(database),
         policy,
