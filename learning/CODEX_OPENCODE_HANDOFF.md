@@ -1821,7 +1821,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M6:** real external anchor backend, backup/restore tooling and drill, general network egress ledger, incident-response runbook, Windows limitation warnings and broader approval UX. **M6 remains in progress.** M5 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (appended after push).**
+**Hosted result (feature commit `1ab44d0`):** run `51081664272` reached attempt 1 `status=completed`, **`conclusion=failure`**: the macOS 3.12 test job was cancelled by runner capacity with zero steps, and the Ubuntu `typecheck` job failed because `ctypes.WinDLL`/`ctypes.wintypes` are Windows-only in typeshed. The follow-up commit replaces them with runtime-guarded `getattr` access and portable `ctypes` field types; local mypy and all six process-control tests pass again. The final commit's hosted CI is verified separately.
 
 
 ---
