@@ -1917,3 +1917,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M6:** real external anchor backend, executed monthly drill (operator), broader approval UX, egress UI. **M6 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 software acceptance audit)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and scope:** read AGENTS.md (repo-root file remains absent; global/session instructions used), ADRs 083-088, the M6 baseline, threat model, execution permission model, incident-response runbook and the existing implementation/tests. Mapped every M6 roadmap requirement and the six audit areas to code and executable evidence in the new `docs/M6_ACCEPTANCE_MATRIX.md`.
+
+**Findings:** all required software criteria are verified: T2 isolation (hosted real backend, fail-closed protections, contained untrusted execution), T1 process-tree hardening, centralized egress authorization with consent/policy/C3/SSRF/rebinding/pinning/ledger and audit-before-connect, approval digest/expiry/policy/confirmation plus integrity gating, verified SQLite backup/restore and isolated drills, and the incident-response runbook. **Two defects were proven and fixed:** the runbook referenced a non-existent `eis audit events` command (now `eis audit verify` plus the authenticated `GET /api/v1/audit/events`), and the policy `host` resource did not actually accept bracketed IPv6 despite the egress documentation (fixed with a regression test). Operator requirements (real S3 Object Lock retention, GitHub branch protection, the recurring restore drill) remain unverified and are recorded separately; macOS zero-step runner cancellations are recorded separately from test failures. **M6 software acceptance is passed**; milestone completion remains an owner decision.
+
+**Docs:** added `docs/M6_ACCEPTANCE_MATRIX.md`; updated the roadmap, M6 baseline, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused egress/policy selection -> **42 passed**; full `pytest -q` -> **764 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 208 files already formatted; `mypy src` -> 120 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass; Markdown links 54 files / 350 links / 0 broken.
+
+**Hosted CI:** T2, serve smoke, security, package and privacy jobs have passed in recent runs (for example run `51116295912` at head `41e181b`). macOS test jobs on several recent runs were cancelled by runner capacity with zero steps and are recorded separately from test failures. This audit commit's run is reported separately.
+
+**Operator requirements:** real S3 Object Lock retention (adapter mock-tested only), GitHub branch protection, and the recurring monthly restore drill.
+
+**Hosted result (appended after push).**

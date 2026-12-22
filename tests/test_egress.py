@@ -367,3 +367,14 @@ def test_pam_uses_authorized_pinned_destination(tmp_path: Path) -> None:
     assert headers["Host"] == "api.example.com"
     phases = {entry.phase for entry in ledger.list_entries()}
     assert phases == {"authorized", "outcome"}
+
+
+def test_ipv6_literal_destination_uses_bracketed_policy_resource(tmp_path: Path) -> None:
+    authorizer, _ledger, _resolver, _db = _authorizer(
+        tmp_path,
+        addresses={PUBLIC_V6: (PUBLIC_V6,)},
+        resource=f"host:https://[{PUBLIC_V6}]:443",
+    )
+    grant = authorizer.authorize(_request(f"https://[{PUBLIC_V6}]/v1"))
+    assert grant.pinned_address == PUBLIC_V6
+    assert grant.host_header == PUBLIC_V6

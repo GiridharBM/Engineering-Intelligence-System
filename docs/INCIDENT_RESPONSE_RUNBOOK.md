@@ -28,7 +28,8 @@ Status: operator runbook (M6). Related:
    - `eis integrity check --deep`
    - `eis backup verify <backup>` for the latest known-good backup
    - `eis egress ledger --limit 100`
-   - `eis audit verify` (if available) and `eis audit events` metadata
+   - `eis audit verify` and, through the authenticated API, `GET /api/v1/audit/events`
+     metadata (there is no `eis audit events` CLI command)
    - `eis doctor`
 3. Stop writers: stop `eis serve` and any running CLI tasks. Do not run new approvals or
    executions.
