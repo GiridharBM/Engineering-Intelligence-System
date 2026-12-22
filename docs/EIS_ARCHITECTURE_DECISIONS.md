@@ -93,6 +93,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-080 | Opt-in specialist review in the task lifecycle with deterministic role selection and authorized local evidence | Accepted |
 | ADR-081 | Six-role deterministic selection, total review budgets and durable task-specialist links | Accepted |
 | ADR-082 | Bounded read-only review timeline with unresolved-conflict presentation and durable role-decision records | Accepted |
+| ADR-083 | Bounded local integrity monitor and protected-path gating (no automatic repair) | Accepted |
 
 ---
 
@@ -1252,6 +1253,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **CLI and UI.** `eis task timeline <task_id> [--limit] [--after] [--show-details]` is the local view. No frontend exists in this repository; the dashboard/UI timeline remains M10.
 
 **Consequences.** M5's review chain is now inspectable end to end through a bounded read-only surface, with disagreements preserved. Dashboard and richer visualization remain M10; M5 milestone completion is an owner decision.
+
+---
+
+## ADR-083 — Bounded local integrity monitor and protected-path gating
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** M6 must harden approvals and recovery. Audit-chain verification already exists at write time (`AuditChainStore.require_intact`) and external anchoring exists as an adapter, but there is no single read-only check that combines chain, references, database constraints and external receipts, and approval/execution entry points do not run M5's newer reference checks before acting. Repair must never be automatic.
+
+**Decision.**
+- **One bounded, read-only monitor.** `eis.core.integrity.check_integrity` reuses the existing chain verifier (recomputed hashes, contiguous sequence, genesis binding), then checks a fixed set of required cross-record references (delegation/synthesis terminal-without-start, parent tasks, hash-bound validated results, task links, review records, approvals to policy decisions, grants to packages). Optional `--deep` adds SQLite `integrity_check` and `foreign_key_check`. It performs no write and no repair.
+- **External verification is honest.** When an anchor backend is explicitly available, the latest recorded anchor receipt is verified through `AuditAnchorService.verify_recorded`. States are `not_configured`, `unavailable`, `verified`, `mismatch` or `failed`; an unavailable backend is a warning, never a false success. A valid chain prefix cannot prove tail truncation without an external receipt, and the report says so.
+- **Protected paths are gated.** `require_integrity` runs before approval grant/reject/execute in the CLI and before the approval decision/execute API routes. Chain, reference or anchor failures block with the safe code `integrity_check_failed` (HTTP 503 on the API) before any side effect; no approval state changes.
+- **Safe output only.** Reports contain statuses, counts, sequence numbers and fixed finding codes. Payloads, statements, paths, credentials and database content are never included, including on corruption.
+- **Explicit CLI.** `eis integrity check [--deep] [--anchor]` prints the summary and findings; it exits nonzero only when the report status is `failed` (degraded warnings such as an unavailable anchor exit zero).
+
+**Consequences.** M6 has an integrity baseline that fails closed on the protected paths without weakening existing policy, approval, T2 isolation or recovery guarantees. Real external anchor provisioning, backup/restore tooling, a general egress ledger and the incident-response runbook remain M6 work (see `M6_SECURITY_BASELINE.md`).
 
 ---
 
