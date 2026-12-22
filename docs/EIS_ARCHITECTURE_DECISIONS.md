@@ -92,6 +92,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-079 | Primary synthesis with deterministic evidence aggregation, preserved conflicts/dissent and restart-safe validated results | Accepted |
 | ADR-080 | Opt-in specialist review in the task lifecycle with deterministic role selection and authorized local evidence | Accepted |
 | ADR-081 | Six-role deterministic selection, total review budgets and durable task-specialist links | Accepted |
+| ADR-082 | Bounded read-only review timeline with unresolved-conflict presentation and durable role-decision records | Accepted |
 
 ---
 
@@ -1231,6 +1232,26 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Safe status.** `eis task status` prints summary-only link metadata (kind and record ID) alongside the stored delegation/synthesis summaries. UI timelines remain a later slice.
 
 **Consequences.** Opt-in review can now consider all six roles under one documented, budgeted and deterministic policy, with durable auditable links. Prompt content, model output and evidence statements remain out of audit and default output. Conflict presentation, UI timelines and broader primary synthesis remain future work; M5 is not complete.
+
+---
+
+## ADR-082 — Bounded read-only review timeline and conflict presentation
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** ADR-077 to ADR-081 produced immutable roles, strict contracts, durable delegation/synthesis records and audited task links, but no way to inspect one task's review history. The final M5 slice needs a bounded, read-only timeline that presents ranked hypotheses, conflicts and dissent without duplicating stored facts, with authenticated API endpoints and a usable local CLI.
+
+**Decision.**
+- **Durable role decisions.** Migration `0029_specialist_review_records` adds append-only `specialist_review_records` (`review_id`, task, role, `completed|failed|skipped`, content-free reason). `review_task` writes one row per selected role in one transaction with a `specialist_review_recorded` audit event. No statements, prompts or model output are stored there.
+- **Projection, not duplication.** `eis.core.timeline` builds entries only from existing records: review decisions, task-specialist links, append-only delegation events and synthesis events. Each entry references its task and, where applicable, delegation/synthesis IDs and authorized evidence references; counts and statuses come from the records, not from re-running analysis.
+- **Chronological and stable.** Entries sort by timestamp, then a fixed kind order, then stable entry ID. Pagination uses an opaque after-key, signed HMAC cursors in the API bound to the task, page size 1-50 (default 20). Restart produces the same order.
+- **Conflict presentation.** Synthesis entries expose ranked hypotheses (statement, discriminating check, confidence, uncertainty, sources), conflicts and explicit dissent with status `unresolved`. Nothing is marked resolved without recorded evidence, and hypotheses are never converted to facts.
+- **Explicit states.** Entries distinguish completed, failed, blocked, cancelled, unverified and interrupted (a delegation/synthesis start with no terminal requires recovery); review decisions distinguish skipped/failed roles; a completed delegation whose private result is missing shows `result_available=false`.
+- **Authorization and privacy.** Task isolation comes from `parent_task_id` filtering. Evidence references are shown only when `LocalEvidenceResolver` authorizes them for the task's session/project; unauthorized references are dropped and counted. API routes require the local bearer token on loopback and use strict query validation; default CLI output is metadata only, with statements/checks shown only under `--show-details`. Prompts, raw output, credentials and absolute paths are never exposed.
+- **Reads never mutate.** The timeline performs no delegation, synthesis, recovery, provider call or audit append. Tests compare table counts and the audit head before and after.
+- **CLI and UI.** `eis task timeline <task_id> [--limit] [--after] [--show-details]` is the local view. No frontend exists in this repository; the dashboard/UI timeline remains M10.
+
+**Consequences.** M5's review chain is now inspectable end to end through a bounded read-only surface, with disagreements preserved. Dashboard and richer visualization remain M10; M5 milestone completion is an owner decision.
 
 ---
 

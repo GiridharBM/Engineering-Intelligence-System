@@ -45,6 +45,7 @@ def test_runtime_api_routes_are_authenticated_and_strict() -> None:
         "/api/v1/sessions/{session_id}/close",
         "/api/v1/sessions/{session_id}/tasks",
         "/api/v1/tasks/{task_id}",
+        "/api/v1/tasks/{task_id}/review-timeline",
         "/api/v1/approvals",
         "/api/v1/approvals/{approval_id}",
         "/api/v1/approvals/{approval_id}/decision",

@@ -26,6 +26,7 @@ from eis.core.api_auth import load_or_create_token, token_matches
 from eis.core.approvals import ApprovalError, ApprovalRecord
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
+from eis.core.evidence import LocalEvidenceResolver
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.incidents import IncidentError
 from eis.core.policy_service import PolicyService
@@ -57,6 +58,13 @@ from eis.core.skill_packages import (
 from eis.core.skill_runtime import SkillExecutionRecord
 from eis.core.structured_logging import CorrelationLoggingMiddleware
 from eis.core.task_approval import RegisteredProjectWriteProposer
+from eis.core.timeline import (
+    MAX_TIMELINE_LIMIT,
+    TimelineConflict,
+    TimelineEntry,
+    TimelineError,
+    build_timeline,
+)
 from eis.policy import (
     Action,
     PolicyContext,
@@ -72,13 +80,17 @@ from eis.policy import (
 from eis.storage.approvals import ApprovalStore
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import default_database
+from eis.storage.delegations import SqliteDelegationStore
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.plans import PlanStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
 from eis.storage.project_scans import ProjectScanStore
+from eis.storage.review_records import SqliteReviewRecordStore
 from eis.storage.sessions import SessionTaskStore
 from eis.storage.skills import SkillPackageStore
+from eis.storage.synthesis import SqliteSynthesisStore
+from eis.storage.task_links import SqliteTaskLinkStore
 
 
 class HealthResponse(BaseModel):
@@ -484,6 +496,47 @@ def _decode_skill_cursor(value: str, key: str) -> _SkillCursor:
     )
 
 
+@dataclass(frozen=True)
+class _TimelineCursor:
+    task_id: str
+    after_key: str
+
+    def body(self) -> dict[str, object]:
+        return {"after_key": self.after_key, "task_id": self.task_id, "v": 1}
+
+
+def _encode_timeline_cursor(cursor: _TimelineCursor, key: str) -> str:
+    raw = json.dumps(cursor.body(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    signature = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    return f"{_b64encode(raw)}.{_b64encode(signature)}"
+
+
+def _decode_timeline_cursor(value: str, key: str) -> _TimelineCursor:
+    if not _CURSOR_RE.fullmatch(value):
+        raise ValueError("invalid cursor encoding")
+    body, signature = value.split(".", 1)
+    raw = _b64decode(body)
+    expected = hmac.new(key.encode("utf-8"), raw, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, _b64decode(signature)):
+        raise ValueError("cursor signature mismatch")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or set(payload) != {"after_key", "task_id", "v"}:
+        raise ValueError("invalid cursor fields")
+    if payload["v"] != 1:
+        raise ValueError("unsupported cursor")
+    after_key = payload["after_key"]
+    task_id = payload["task_id"]
+    if (
+        not isinstance(after_key, str)
+        or not isinstance(task_id, str)
+        or not 1 <= len(after_key) <= 200
+        or not 1 <= len(task_id) <= 64
+        or any(char in after_key + task_id for char in "\x00\r\n")
+    ):
+        raise ValueError("invalid cursor field")
+    return _TimelineCursor(task_id=task_id, after_key=after_key)
+
+
 def _strict_skill_query(*allowed: str) -> Callable[[Request], None]:
     allowed_names = set(allowed)
 
@@ -528,6 +581,52 @@ class SkillGrantSummary(StrictModel):
     capabilities: list[str]
     status: str
     expires_at_ms: int
+
+
+class TimelineHypothesisResponse(StrictModel):
+    rank: int
+    statement: str
+    discriminating_check: str
+    confidence: float
+    uncertainties: list[str]
+    evidence_refs: list[str]
+    sources: list[str]
+
+
+class TimelineConflictResponse(StrictModel):
+    kind: str
+    statements: list[str]
+    sources: list[str]
+    confidences: list[float]
+    evidence_refs: list[str]
+    note: str
+    status: str
+
+
+class TimelineEntryResponse(StrictModel):
+    entry_id: str
+    kind: str
+    at_ms: int
+    task_id: str
+    role: str | None
+    status: str
+    reason_code: str | None
+    delegation_id: str | None
+    synthesis_id: str | None
+    linked: bool
+    evidence_refs: list[str]
+    unauthorized_evidence: int
+    hypotheses: list[TimelineHypothesisResponse]
+    conflicts: list[TimelineConflictResponse]
+    dissent: list[TimelineConflictResponse]
+    aggregate_status: str | None
+    result_available: bool | None
+
+
+class TimelinePageResponse(StrictModel):
+    task_id: str
+    entries: list[TimelineEntryResponse]
+    next_cursor: str | None
 
 
 class SkillBuiltinSummary(StrictModel):
@@ -942,6 +1041,50 @@ def _session_response(record: object) -> SessionResponse:
     return SessionResponse.model_validate(record, from_attributes=True)
 
 
+def _timeline_entry(entry: TimelineEntry) -> TimelineEntryResponse:
+    def conflict(item: TimelineConflict) -> TimelineConflictResponse:
+        return TimelineConflictResponse(
+            kind=item.kind,
+            statements=list(item.statements),
+            sources=list(item.sources),
+            confidences=list(item.confidences),
+            evidence_refs=list(item.evidence_refs),
+            note=item.note,
+            status=item.status,
+        )
+
+    return TimelineEntryResponse(
+        entry_id=entry.entry_id,
+        kind=entry.kind,
+        at_ms=entry.at_ms,
+        task_id=entry.task_id,
+        role=entry.role,
+        status=entry.status,
+        reason_code=entry.reason_code,
+        delegation_id=entry.delegation_id,
+        synthesis_id=entry.synthesis_id,
+        linked=entry.linked,
+        evidence_refs=list(entry.evidence_refs),
+        unauthorized_evidence=entry.unauthorized_evidence,
+        hypotheses=[
+            TimelineHypothesisResponse(
+                rank=item.rank,
+                statement=item.statement,
+                discriminating_check=item.discriminating_check,
+                confidence=item.confidence,
+                uncertainties=list(item.uncertainties),
+                evidence_refs=list(item.evidence_refs),
+                sources=list(item.sources),
+            )
+            for item in entry.hypotheses
+        ],
+        conflicts=[conflict(item) for item in entry.conflicts],
+        dissent=[conflict(item) for item in entry.dissent],
+        aggregate_status=entry.aggregate_status,
+        result_available=entry.result_available,
+    )
+
+
 def _task_response(
     task: TaskRecord, *, approval_id: str | None = None, approval_digest: str | None = None
 ) -> TaskResponse:
@@ -1157,6 +1300,64 @@ def create_app(
         if task is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         return _task_response(task)
+
+    @app.get(
+        "/api/v1/tasks/{task_id}/review-timeline",
+        response_model=TimelinePageResponse,
+        dependencies=[Depends(authorize), Depends(_strict_skill_query("limit", "cursor"))],
+    )
+    def get_task_review_timeline(
+        task_id: str, limit: int = 20, cursor: str | None = None
+    ) -> TimelinePageResponse:
+        try:
+            if isinstance(limit, bool) or not 1 <= limit <= MAX_TIMELINE_LIMIT:
+                raise HTTPException(status_code=422, detail="invalid_limit")
+            after = None
+            if cursor is not None:
+                decoded = _decode_timeline_cursor(cursor, expected_token())
+                if decoded.task_id != task_id:
+                    raise HTTPException(status_code=422, detail="cursor_scope_mismatch")
+                after = decoded.after_key
+            database = default_database(settings())
+            task_store = SessionTaskStore(database)
+            task = task_store.get_task(task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail="task_not_found")
+            session = task_store.get_session(task.session_id)
+            page = build_timeline(
+                task_id,
+                tasks=task_store,
+                links=SqliteTaskLinkStore(database),
+                delegations=SqliteDelegationStore(database),
+                syntheses=SqliteSynthesisStore(database),
+                reviews=SqliteReviewRecordStore(database),
+                resolver=LocalEvidenceResolver(
+                    database,
+                    session_id=task.session_id,
+                    project_id=session.project_id if session is not None else None,
+                    parent_task_id=task_id,
+                ),
+                limit=limit,
+                after=after,
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="invalid_cursor") from None
+        except TimelineError as exc:
+            status = 404 if exc.code == "task_not_found" else 422
+            raise HTTPException(status_code=status, detail=exc.code) from None
+        next_cursor = (
+            _encode_timeline_cursor(
+                _TimelineCursor(task_id=task_id, after_key=page.next_cursor),
+                expected_token(),
+            )
+            if page.next_cursor is not None
+            else None
+        )
+        return TimelinePageResponse(
+            task_id=page.task_id,
+            entries=[_timeline_entry(item) for item in page.entries],
+            next_cursor=next_cursor,
+        )
 
     @app.post(
         "/api/v1/tasks/{task_id}/cancel",

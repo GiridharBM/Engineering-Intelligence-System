@@ -51,6 +51,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0026_specialist_delegations.py",
     "eis/storage/migrations/versions/0027_primary_synthesis.py",
     "eis/storage/migrations/versions/0028_task_specialist_links.py",
+    "eis/storage/migrations/versions/0029_specialist_review_records.py",
     "eis/core/synthesis.py",
     "eis/storage/synthesis.py",
     "eis/core/skill_activation.py",

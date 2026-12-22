@@ -182,7 +182,7 @@ def test_migration_creates_expected_tables_and_pragmas(tmp_path: Path) -> None:
             "skill_execution_events_terminal_requires_start",
         } <= triggers
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version[0] == "0028_task_specialist_links"
+        assert version[0] == "0029_specialist_review_records"
         columns = {row[1] for row in connection.execute("PRAGMA table_info(task_plan_steps)")}
         assert {"arguments_json", "attempt_count"} <= columns
 

@@ -52,6 +52,7 @@ from eis.storage.db import SqliteDatabase
 from eis.storage.delegations import SqliteDelegationStore
 from eis.storage.plans import PlanStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
+from eis.storage.review_records import SqliteReviewRecordStore
 from eis.storage.sessions import SessionTaskStore
 from eis.storage.synthesis import SqliteSynthesisStore
 from eis.storage.task_links import SqliteTaskLinkStore
@@ -256,6 +257,7 @@ def _setup(tmp_path: Path, *, policy: Policy | None = None) -> _Fixture:
         delegations=delegations,
         syntheses=syntheses,
         links=SqliteTaskLinkStore(database),
+        reviews=SqliteReviewRecordStore(database),
         evidence_for_task=local_evidence_factory(database),
     )
     runtime = SessionTaskRuntime(
@@ -524,6 +526,7 @@ def test_restart_orphan_and_audit_failure_do_not_duplicate(tmp_path: Path) -> No
         delegations=restarted_delegations,
         syntheses=restarted_syntheses,
         links=SqliteTaskLinkStore(fixture.database),
+        reviews=SqliteReviewRecordStore(fixture.database),
         evidence_for_task=local_evidence_factory(fixture.database),
     )
     repeat = asyncio.run(
@@ -721,6 +724,7 @@ def test_link_audit_failure_rolls_back_without_duplicate_calls(
         delegations=fixture.delegations,
         syntheses=fixture.syntheses,
         links=SqliteTaskLinkStore(fixture.database),
+        reviews=SqliteReviewRecordStore(fixture.database),
         evidence_for_task=local_evidence_factory(fixture.database),
     )
     retry = asyncio.run(

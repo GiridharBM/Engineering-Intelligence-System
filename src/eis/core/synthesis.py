@@ -471,6 +471,20 @@ def _aggregate(
     )
 
 
+def rebuild_synthesis_aggregate(
+    source: DelegationResultSource,
+    parent_task_id: str,
+    *,
+    roles: tuple[str, ...] | None = None,
+    resolver: EvidenceResolver | None = None,
+) -> SynthesisAggregate:
+    """Rebuild the deterministic aggregate from stored results without writes."""
+    loaded, eligible = _load_results(source, parent_task_id, roles)
+    if not eligible:
+        raise SynthesisError("no_results")
+    return _aggregate(parent_task_id, loaded, resolver or FormatEvidenceResolver())
+
+
 def _load_results(
     source: DelegationResultSource,
     parent_task_id: str,
