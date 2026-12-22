@@ -2,7 +2,7 @@
 
 Status: **four slices implemented** (2026-12-22): bounded local integrity monitor
 (ADR-083), verified SQLite backup/restore (ADR-084), centralized egress authorization
-with a content-free ledger (ADR-085) and hardened T1 process-tree termination (ADR-086). M6 is not complete. This document inventories the controls that already exist
+with a content-free ledger (ADR-085) hardened T1 process-tree termination (ADR-086), consistent approval review (ADR-087) and incident-response runbook plus isolated restore drills (ADR-088). M6 is not complete. This document inventories the controls that already exist
 and the gaps that remain, with code and test evidence.
 
 Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
@@ -30,7 +30,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 | Project-write backups | `ExecutionGateway` backup directory | `tests/test_approval_execution.py` | Covered by the verified backup/restore slice below |
 | Privacy guard | `eis privacy-check` | Hosted `privacy` job | Pattern-based; defence in depth only |
 | Integrity monitor (this slice) | `src/eis/core/integrity.py`, gating in CLI/API approval paths | `tests/test_integrity.py` | See §2 limits |
-| Verified backup/restore | `src/eis/core/backup.py`, `eis backup create|verify|restore` | `tests/test_backup_restore.py` | Monthly restore drill remains an operator/M6 acceptance item |
+| Verified backup/restore and drill | `src/eis/core/backup.py`, `eis backup create|verify|restore|drill`, `docs/INCIDENT_RESPONSE_RUNBOOK.md` | `tests/test_backup_restore.py` | Monthly drill execution and the external anchor remain operator items |
 
 ---
 

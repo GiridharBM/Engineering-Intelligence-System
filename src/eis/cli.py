@@ -52,7 +52,9 @@ from eis.core.backup import (
     BackupError,
     create_backup,
     restore_backup,
+    run_restore_drill,
     verify_backup,
+    write_drill_report,
 )
 from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.consent import ConsentGate
@@ -3192,6 +3194,28 @@ def backup_restore(
     except (BackupError, OSError) as exc:
         _backup_failure(exc)
     _echo_verification("restored", verification)
+
+
+@backup_app.command("drill")
+def backup_drill(
+    backup_dir: Path = typer.Argument(...),  # noqa: B008
+    report: Path | None = typer.Option(  # noqa: B008
+        None, "--report", help="Optional private JSON report path (never overwrites)."
+    ),
+) -> None:
+    """Isolated restore drill: never touches the live database or repairs evidence."""
+    settings = load_settings(require_provider=False)
+    try:
+        result = run_restore_drill(backup_dir, live_data_dir=settings.data_dir)
+        if report is not None:
+            write_drill_report(report, result)
+    except (BackupError, OSError) as exc:
+        _backup_failure(exc)
+    typer.echo(
+        f"drill status={result.status} database_sha256={result.database_sha256} "
+        f"artifacts={result.artifact_count} audit_events={result.audit_event_count} "
+        f"migration_head={result.migration_head} duration_ms={result.duration_ms}"
+    )
 
 
 @role_app.command("list")
