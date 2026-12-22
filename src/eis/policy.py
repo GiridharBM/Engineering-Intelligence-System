@@ -54,7 +54,7 @@ _SKILL_RE = re.compile(r"^[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+$")
 _JOB_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _TOOL_RE = re.compile(r"^[a-z][a-z0-9._-]*@[A-Za-z0-9._-]+$")
-_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
+_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?$")
 
 
 class PolicyError(ValueError):

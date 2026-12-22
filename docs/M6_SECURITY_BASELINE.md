@@ -2,7 +2,7 @@
 
 Status: **four slices implemented** (2026-12-22): bounded local integrity monitor
 (ADR-083), verified SQLite backup/restore (ADR-084), centralized egress authorization
-with a content-free ledger (ADR-085) hardened T1 process-tree termination (ADR-086), consistent approval review (ADR-087) and incident-response runbook plus isolated restore drills (ADR-088). M6 is not complete. This document inventories the controls that already exist
+with a content-free ledger (ADR-085) hardened T1 process-tree termination (ADR-086), consistent approval review (ADR-087) and incident-response runbook plus isolated restore drills (ADR-088). **M6 software acceptance is passed** per [M6_ACCEPTANCE_MATRIX.md](M6_ACCEPTANCE_MATRIX.md); operator requirements and macOS runner cancellations are recorded separately. This document inventories the controls that already exist
 and the gaps that remain, with code and test evidence.
 
 Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
