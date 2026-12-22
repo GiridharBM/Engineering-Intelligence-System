@@ -55,6 +55,7 @@ from eis.core.ecs import (
     TargetApplicability,
     score_incident,
 )
+from eis.core.evidence import local_evidence_factory
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.incidents import (
@@ -139,6 +140,7 @@ from eis.core.skill_runtime import (
     SkillRuntimeError,
     invoke_executable_skill,
 )
+from eis.core.specialist_review import SpecialistReviewConfig
 from eis.core.specialists import (
     DelegationConstraints,
     SpecialistError,
@@ -551,6 +553,11 @@ def _session_runtime(
             approvals=approvals,
             integrity=integrity,
             backup_dir=settings.data_dir / "backups",
+        ),
+        specialist_review=SpecialistReviewConfig(
+            delegations=SqliteDelegationStore(database),
+            syntheses=SqliteSynthesisStore(database),
+            evidence_for_task=local_evidence_factory(database),
         ),
     )
 
@@ -2534,6 +2541,16 @@ def task_status(task_id: str = typer.Argument(...)) -> None:
         typer.echo("task_error: not found", err=True)
         raise typer.Exit(1)
     typer.echo(_task_summary(task))
+    try:
+        delegations = _delegation_store().list_delegations(parent_task_id=task_id, limit=100)
+        syntheses = _synthesis_store().list_syntheses(parent_task_id=task_id, limit=1)
+    except ValueError:
+        return
+    if delegations:
+        typer.echo(f"delegations={len(delegations)}")
+        typer.echo(delegation_summary(delegations[0]))
+    if syntheses:
+        typer.echo(synthesis_summary(syntheses[0]))
 
 
 @task_app.command("list")
@@ -2939,6 +2956,11 @@ def ask(
     role: str | None = typer.Option(
         None, "--role", help="Run as one of the six specialist roles (guidance only)."
     ),
+    delegate: bool = typer.Option(
+        False,
+        "--delegate",
+        help="Opt in to automatic specialist review at the human-review boundary.",
+    ),
     policy_file: Path | None = typer.Option(  # noqa: B008
         None, exists=True, dir_okay=False, resolve_path=True
     ),
@@ -2963,7 +2985,7 @@ def ask(
             actor="cli",
             principal=selected_role.principal if selected_role is not None else None,
         )
-        outcome = asyncio.run(runtime.run_plan(task.task_id))
+        outcome = asyncio.run(runtime.run_plan(task.task_id, delegate=delegate))
     except SpecialistError as exc:
         typer.echo(f"role_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
@@ -2979,6 +3001,13 @@ def ask(
     typer.echo(f"session_id={selected_session}")
     if selected_role is not None:
         typer.echo(f"role={selected_role.name} principal={selected_role.principal}")
+    if outcome.specialist_review is not None:
+        roles = ",".join(outcome.specialist_review.roles) or "none"
+        typer.echo(f"specialist_review roles={roles}")
+        if outcome.specialist_review.synthesis is not None:
+            typer.echo(synthesis_summary(outcome.specialist_review.synthesis.record))
+    elif outcome.specialist_error is not None:
+        typer.echo(f"specialist_review=failed code={outcome.specialist_error}")
     typer.echo(_task_summary(outcome.task))
     if outcome.approval_id is not None:
         typer.echo(

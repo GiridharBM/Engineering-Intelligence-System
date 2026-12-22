@@ -25,6 +25,10 @@ class PolicyService:
         self._sink = sink
 
     @property
+    def engine(self) -> PolicyEngine:
+        return self._engine
+
+    @property
     def policy_version(self) -> str:
         return self._engine.policy_version
 
