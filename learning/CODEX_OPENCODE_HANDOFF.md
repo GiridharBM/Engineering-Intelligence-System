@@ -1782,3 +1782,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining:** M5 feature slices are implemented; milestone completion is an owner decision. Dashboard/UI timeline visualization is M10. M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
 **Hosted result (feature commit `b3b3733`):** run `51008278505` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+
+
+---
+
+## 2026-12-22 - OpenCode (M5 software acceptance audit)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and scope:** read AGENTS.md (repo-root file remains absent; global/session instructions used), ADRs 077-082, migrations 0026-0029, the specialist contracts, delegation, synthesis, evidence resolver, task links and review timeline. Mapped every M5 roadmap requirement and specialist-agent acceptance criterion to implementation and executable evidence in the new `docs/M5_ACCEPTANCE_MATRIX.md`.
+
+**Findings:** all required criteria are verified: the debugging acceptance flow (task -> plan -> delegation -> authorized evidence -> ranked hypotheses with discriminating checks -> synthesis -> conflict presentation), all six roles with deterministic goal-only precedence and a three-role cap, permission ceilings (role ? caller ? policy), depth and total/per-role budgets, safe failure for unauthorized evidence, prompt injection, policy denial, consent denial and malformed output, cancellation/restart/partial-failure/audit-rollback recovery without duplicate provider calls, and timeline ordering/pagination/task isolation/privacy/read-only behavior. **Two defects were proven and fixed with regression assertions:** an orphaned synthesis start now presents as `interrupted`/`awaiting_recovery` like an orphaned delegation, and a rebuilt synthesis aggregate is presented only when its output hash matches the recorded synthesis output hash (`aggregate_status=available`); otherwise it is `mismatch` with no statements, so the timeline can never show a reconstruction that differs from the recorded decision. Dashboard/UI timeline work is recorded under M10. M5 software acceptance is declared passed; milestone completion remains an owner decision.
+
+**Docs:** added `docs/M5_ACCEPTANCE_MATRIX.md`; updated the M5 roadmap status, README, agent architecture header, security architecture note, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused M5/runtime/CLI/storage/API selection -> **84 passed**; full `pytest -q` -> **717 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 197 files already formatted; `mypy src` -> 114 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass and isolated-wheel `eis version` printed `eis 0.1.0a0`; Markdown links 50 files / 314 links / 0 broken.
+
+**Hosted CI recorded separately:** feature commit `b3b3733` run `51008278505` -> **13/13 jobs success on attempt 3** (includes macOS, T2 Linux and serve smoke). Final commit `6bdf18b` run `51015620592` -> attempts 1-4 all had both macOS test jobs **cancelled by runner capacity with zero steps** while the other 11 jobs passed; this is a GitHub macOS runner outage, not a test failure, and the same code passed those jobs on the feature commit. No empty commits or repeated pushes were made solely for green CI. This audit commit's own run is verified separately.
+
+**Remaining:** dashboard/UI timeline (M10); external operator items (branch protection, real S3 Object Lock retention).
+
+**Hosted result (appended after push).**

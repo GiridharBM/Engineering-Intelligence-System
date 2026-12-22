@@ -372,8 +372,8 @@ def build_timeline(
                 at_ms=synthesis.started_at_ms,
                 task_id=task_id,
                 role=None,
-                status="started",
-                reason_code=None,
+                status="interrupted" if synthesis.status == "running" else "started",
+                reason_code="awaiting_recovery" if synthesis.status == "running" else None,
                 delegation_id=None,
                 synthesis_id=synthesis.synthesis_id,
                 linked=("synthesis", synthesis.synthesis_id) in linked,
@@ -400,14 +400,19 @@ def build_timeline(
             except SynthesisError as exc:
                 aggregate_status = exc.code
             else:
-                aggregate_status = "available"
-                (
-                    synthesis_evidence,
-                    synthesis_unauthorized,
-                    synthesis_hypotheses,
-                    conflicts,
-                    synthesis_dissent,
-                ) = _aggregate_entries(aggregate, resolver)
+                if aggregate.output_sha256 != synthesis.output_sha256:
+                    # The reconstruction no longer matches the recorded decision:
+                    # never present it as what the synthesis concluded.
+                    aggregate_status = "mismatch"
+                else:
+                    aggregate_status = "available"
+                    (
+                        synthesis_evidence,
+                        synthesis_unauthorized,
+                        synthesis_hypotheses,
+                        conflicts,
+                        synthesis_dissent,
+                    ) = _aggregate_entries(aggregate, resolver)
         synthesis_status = (
             "unverified" if synthesis.status == "synthesis_unverified" else synthesis.status
         )
