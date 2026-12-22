@@ -91,6 +91,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-078 | Durable append-only specialist delegation records and bounded execution through the existing gateway/policy/audit | Accepted |
 | ADR-079 | Primary synthesis with deterministic evidence aggregation, preserved conflicts/dissent and restart-safe validated results | Accepted |
 | ADR-080 | Opt-in specialist review in the task lifecycle with deterministic role selection and authorized local evidence | Accepted |
+| ADR-081 | Six-role deterministic selection, total review budgets and durable task-specialist links | Accepted |
 
 ---
 
@@ -1213,6 +1214,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Primary result and privacy.** The review outcome carries ranked hypotheses with discriminating checks, uncertainty, conflicts and dissent into the plan outcome. Default CLI output prints only roles, statuses, counts and hashes; `task status` additionally shows stored delegation/synthesis metadata. Specialist statements, prompts and raw output never enter audit payloads or default output.
 
 **Consequences.** A debugging task can now opt into delegation, evidence validation and synthesis as one durable, bounded, auditable operation with explicit recovery. Broader role selection, task-state linking of synthesis records, conflict presentation and UI timelines remain future slices; M5 is not complete.
+
+---
+
+## ADR-081 — Six-role deterministic selection, total review budgets and durable task-specialist links
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** ADR-080 integrated opt-in specialist review into the task lifecycle but selected only the debugging role and kept task-to-delegation/synthesis associations implicit in the records' `parent_task_id` columns. M5 needs all six roles, documented selection rules and limits, total budgets across selected roles, and durable, auditable links that survive restart without any provider call.
+
+**Decision.**
+- **Deterministic six-role selection.** Selection reads only the task goal with fixed precedence: debugging, security, testing, architecture, release, knowledge. Each role has a whole-word, case-insensitive signal set. Every matching role is retained in precedence order; the review is hard-capped at three roles. Ambiguous goals review every match up to the cap, no match selects nothing, and the opt-in (`eis ask --delegate`) is unchanged. Model output is never an input to selection, and role definitions remain immutable constants.
+- **Total review budgets.** One review may use at most three roles, 180,000 tokens, 900 seconds and three child tasks in total, enforced before any specialist call and before synthesis. Per-role limits still bound each call. Explicit role lists that exceed the total are rejected; automatic selection truncates deterministically to the cap.
+- **Partial failure is explicit.** A per-role delegation failure is recorded in the review outcome, completed roles are still synthesized, and skipped roles are listed. A running orphan stops the review and requires explicit recovery. Cancellation preserves already completed delegations and their links.
+- **Durable links.** Migration `0028_task_specialist_links` adds append-only `task_specialist_links` rows `(task_id, kind, record_id)`. A link is accepted only when the referenced delegation or synthesis start row is bound to that same task, so a link can never point at another task's record. Each link commits atomically with a content-free `task_specialist_linked` audit event; duplicates are idempotent and never re-audited. Existing terminal records are linked idempotently on later reviews, so restart recovers links without resending provider requests.
+- **Safe status.** `eis task status` prints summary-only link metadata (kind and record ID) alongside the stored delegation/synthesis summaries. UI timelines remain a later slice.
+
+**Consequences.** Opt-in review can now consider all six roles under one documented, budgeted and deterministic policy, with durable auditable links. Prompt content, model output and evidence statements remain out of audit and default output. Conflict presentation, UI timelines and broader primary synthesis remain future work; M5 is not complete.
 
 ---
 

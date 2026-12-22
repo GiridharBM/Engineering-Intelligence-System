@@ -1155,6 +1155,8 @@ class SessionTaskRuntime:
                             raise
                         except (DelegationError, SynthesisError, SpecialistError) as exc:
                             review_error = exc.code
+                        if review is not None and review.synthesis is None and review.failed_roles:
+                            review_error = review.failed_roles[0][1]
                     self._plans.transition_step(
                         record.step_id,
                         expected_status="pending",
