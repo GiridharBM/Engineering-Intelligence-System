@@ -1803,3 +1803,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining:** dashboard/UI timeline (M10); external operator items (branch protection, real S3 Object Lock retention).
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 first slice: integrity monitor and protected-path gating)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), the M6 roadmap, the M1/M4/M5 acceptance matrices, the security architecture, threat model and execution/permission model, and the audit-chain and anchor services. Inventoried existing M6 controls and gaps with code/test evidence in the new `docs/M6_SECURITY_BASELINE.md`. Built one bounded read-only monitor that combines the existing chain verifier, fixed cross-record reference checks, optional SQLite integrity/foreign-key checks and optional external anchor receipt verification, then gated the approval decision/execution entry points on it.
+
+**Implemented:** new `eis.core.integrity` (ADR-083) with `check_integrity`, `require_integrity`, `IntegrityReport`/`IntegrityFinding`, safe `IntegrityError` codes and `integrity_summary`. The chain check reuses the existing hash/sequence/genesis verification; reference checks cover delegation/synthesis terminals without starts, missing parent tasks, validated results without matching terminal hashes, task links that do not belong to their task, review records without tasks, approvals without policy decisions and grants without packages. `--deep` adds `PRAGMA integrity_check` and `foreign_key_check`; external anchor verification uses `AuditAnchorService.verify_recorded` and reports `not_configured`/`unavailable`/`verified`/`mismatch`/`failed` honestly (a valid prefix cannot prove tail truncation without a receipt). `require_integrity` now runs before CLI approval grant/reject/execute and before the API approval decision/execute routes, returning `integrity_check_failed` before any side effect. CLI `eis integrity check [--deep] [--anchor]` exits nonzero only on `failed`. No repair, truncation or rewrite path exists.
+
+**Tests and docs:** new `tests/test_integrity.py` (6 tests) covers a valid database/chain and restart, modified/missing/reordered/truncated events (truncation honestly undetectable without an anchor), anchor verified/mismatch/unavailable states, missing references and corrupted database bytes producing safe codes, CLI output/exit codes without payload or path leakage, and broken integrity blocking API decision/execute and CLI grant before side effects with the approval left pending. Added `docs/M6_SECURITY_BASELINE.md`; updated ADR index/ADR-083, roadmap M6 first slice, README, CHANGELOG, security/execution status notes and learning guides 07/08.
+
+**Verify (local):** focused integrity/approval/runtime selection -> **45 passed**; full `pytest -q` -> ****723 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation)**; `ruff check .` -> All checks passed; `ruff format --check .` -> 199 files already formatted; `mypy src` -> 115 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass and isolated-wheel `eis version` printed `eis 0.1.0a0`; Markdown links 52 files / 333 links / 0 broken.
+
+**Remaining M6:** real external anchor backend, backup/restore tooling and drill, general network egress ledger, incident-response runbook, Windows limitation warnings and broader approval UX. **M6 remains in progress.** M5 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
+
+**Hosted result (appended after push).**

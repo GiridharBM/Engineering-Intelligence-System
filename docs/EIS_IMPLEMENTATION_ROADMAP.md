@@ -219,6 +219,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Acceptance.** A T2 run cannot reach the network or write outside its mount; a simulated compromise is contained; restore reproduces the database and artifact hashes; the integrity monitor blocks approvals after tampering.
 
+**First slice implemented (2026-12-22).** Integrity monitor and security baseline (ADR-083): `eis.core.integrity` performs bounded read-only checks of the audit chain (hashes, sequence continuity, genesis), required cross-record references, optional SQLite integrity/foreign-key constraints and optional external anchor receipts through an explicitly configured backend (honestly reporting `not_configured`/`unavailable`). `require_integrity` gates the CLI and API approval decision/execute paths before side effects with the safe `integrity_check_failed` code, and `eis integrity check [--deep] [--anchor]` is the explicit local check with nonzero exit only on failure. No automatic repair, truncation or rewrite exists. The existing-controls inventory and remaining gaps (real anchor bucket, restore tooling, egress ledger, incident-response runbook) are recorded in [M6_SECURITY_BASELINE.md](M6_SECURITY_BASELINE.md); M6 remains in progress.
+
 ---
 
 ## M7 — Security and Verification Tools

@@ -29,6 +29,7 @@ from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.evidence import LocalEvidenceResolver
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.incidents import IncidentError
+from eis.core.integrity import IntegrityError, require_integrity
 from eis.core.policy_service import PolicyService
 from eis.core.project_roots import ProjectRootError, root_status
 from eis.core.project_scans import (
@@ -79,7 +80,7 @@ from eis.policy import (
 )
 from eis.storage.approvals import ApprovalStore
 from eis.storage.audit_chain import AuditChainStore
-from eis.storage.db import default_database
+from eis.storage.db import SqliteDatabase, default_database
 from eis.storage.delegations import SqliteDelegationStore
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.plans import PlanStore
@@ -1041,6 +1042,13 @@ def _session_response(record: object) -> SessionResponse:
     return SessionResponse.model_validate(record, from_attributes=True)
 
 
+def _integrity_gate(database: SqliteDatabase) -> None:
+    try:
+        require_integrity(database)
+    except IntegrityError as exc:
+        raise HTTPException(status_code=503, detail="integrity_check_failed") from exc
+
+
 def _timeline_entry(entry: TimelineEntry) -> TimelineEntryResponse:
     def conflict(item: TimelineConflict) -> TimelineConflictResponse:
         return TimelineConflictResponse(
@@ -1436,6 +1444,7 @@ def create_app(
     def decide_approval(approval_id: str, payload: ApprovalDecision) -> ApprovalSummary:
         configured = settings()
         database = default_database(configured)
+        _integrity_gate(database)
         existing = ApprovalStore(database).get(approval_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="approval_not_found")
@@ -1521,6 +1530,7 @@ def create_app(
         dependencies=[Depends(authorize)],
     )
     def execute_approval(approval_id: str, payload: ApprovalExecution) -> ApprovalExecutionResponse:
+        _integrity_gate(default_database(settings()))
         approvals, sessions, gateway, record = execution_gateway(approval_id)
         try:
             # Retry after execution but before/around task completion is recoverable:

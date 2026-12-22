@@ -65,6 +65,12 @@ from eis.core.incidents import (
     record_incident_verification,
     search_incident_knowledge,
 )
+from eis.core.integrity import (
+    IntegrityError,
+    check_integrity,
+    integrity_summary,
+    require_integrity,
+)
 from eis.core.model_gateway import ModelGateway
 from eis.core.obsidian import (
     ExportResult,
@@ -167,7 +173,7 @@ from eis.privacy import find_violations
 from eis.storage.approvals import ApprovalStore
 from eis.storage.audit_chain import AuditChainStore
 from eis.storage.consents import ConsentStore
-from eis.storage.db import default_database
+from eis.storage.db import SqliteDatabase, default_database
 from eis.storage.delegations import SqliteDelegationStore
 from eis.storage.gateway import build_sqlite_gateway
 from eis.storage.incidents import IncidentStore
@@ -233,6 +239,10 @@ role_app = typer.Typer(
     no_args_is_help=True, help="Inspect specialist role definitions (never executes)."
 )
 app.add_typer(role_app, name="role")
+integrity_app = typer.Typer(
+    no_args_is_help=True, help="Bounded local database and audit-chain integrity checks."
+)
+app.add_typer(integrity_app, name="integrity")
 delegation_app = typer.Typer(
     no_args_is_help=True, help="Run and inspect bounded specialist delegations."
 )
@@ -3000,6 +3010,39 @@ def synthesis_recover(synthesis_id: str = typer.Argument(...)) -> None:
         raise typer.Exit(1) from None
 
 
+def _integrity_gate(database: SqliteDatabase) -> None:
+    try:
+        require_integrity(database)
+    except IntegrityError as exc:
+        typer.echo(f"integrity_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+
+
+@integrity_app.command("check")
+def integrity_check(
+    deep: bool = typer.Option(
+        False, "--deep", help="Also run SQLite integrity and foreign-key checks."
+    ),
+    anchor: bool = typer.Option(
+        False, "--anchor", help="Also verify the latest recorded external anchor."
+    ),
+) -> None:
+    """Read-only integrity check; exits nonzero on failure and never repairs."""
+    database = default_database(load_settings(require_provider=False))
+    service = None
+    if anchor:
+        try:
+            service = _anchor_service()
+        except AnchorUnavailable:
+            service = None
+    report = check_integrity(database, deep=deep, anchor_service=service, anchor_requested=anchor)
+    typer.echo(integrity_summary(report))
+    for finding in report.findings:
+        typer.echo(f"finding code={finding.code} severity={finding.severity}")
+    if report.status == "failed":
+        raise typer.Exit(1)
+
+
 @role_app.command("list")
 def role_list() -> None:
     """List the six versioned specialist roles and their ceilings."""
@@ -3282,6 +3325,7 @@ def approval_grant(
 ) -> None:
     """Grant only after comparing the supplied digest with `approval show`."""
     database = default_database(load_settings(require_provider=False))
+    _integrity_gate(database)
     record = ApprovalStore(database).get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)
@@ -3348,7 +3392,9 @@ def approval_reject(
     reason: str = typer.Option(""),
 ) -> None:
     """Reject a pending approval bound to its displayed digest."""
-    store = ApprovalStore(default_database(load_settings(require_provider=False)))
+    database = default_database(load_settings(require_provider=False))
+    _integrity_gate(database)
+    store = ApprovalStore(database)
     record = store.get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)
@@ -3396,7 +3442,9 @@ def approval_execute(
 ) -> None:
     """Apply one already approved write after rechecking policy and file hashes."""
     sessions = _session_store()
-    approvals = ApprovalStore(default_database(load_settings(require_provider=False)))
+    database = default_database(load_settings(require_provider=False))
+    _integrity_gate(database)
+    approvals = ApprovalStore(database)
     record = approvals.get(approval_id)
     if record is None:
         typer.echo("approval_error: not found", err=True)

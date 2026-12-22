@@ -1,0 +1,74 @@
+# M6 Security and Execution Hardening Baseline
+
+Status: **first slice implemented** (2026-12-22): bounded local integrity monitor
+(ADR-083). M6 is not complete. This document inventories the controls that already exist
+and the gaps that remain, with code and test evidence.
+
+Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
+[EIS_ARCHITECTURE_DECISIONS.md](EIS_ARCHITECTURE_DECISIONS.md),
+[EIS_SECURITY_ARCHITECTURE.md](EIS_SECURITY_ARCHITECTURE.md),
+[EIS_THREAT_MODEL.md](EIS_THREAT_MODEL.md),
+[EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md),
+[M1_ACCEPTANCE_MATRIX.md](M1_ACCEPTANCE_MATRIX.md),
+[M4_ACCEPTANCE_MATRIX.md](M4_ACCEPTANCE_MATRIX.md),
+[M5_ACCEPTANCE_MATRIX.md](M5_ACCEPTANCE_MATRIX.md)
+
+---
+
+## 1. Existing controls
+
+| Control | Implementation | Evidence | Remaining gap |
+|---|---|---|---|
+| T2 Linux container isolation | `src/eis/core/sandbox.py`, `skill_evaluation.py`, `skill_runtime.py` | `tests/test_t2_sandbox.py`; hosted `T2 Linux container (real backend)` job | T2 unavailable on Windows; point-in-time runner evidence, not a compromised-runner/kernel defence |
+| T1 bounded execution | `src/eis/core/execution.py`, sandbox backend | `tests/test_approval_execution.py`, `tests/test_runtime.py` | T1 is not a Windows security boundary (ADR-009) |
+| Digest-bound approvals (A3/A4/A5) | `src/eis/storage/approvals.py`, `src/eis/core/execution.py`, shared approvals API | `tests/test_api_approvals.py`, `tests/test_approval_execution.py`, `tests/test_skill_activation_approval.py` | Approval UX remains partial |
+| Hash-chained audit log | `src/eis/core/audit_chain.py`, `src/eis/storage/audit_chain.py` | Chain tests across the suite | Verification was write-time only; now also an explicit read-only monitor |
+| External anchor adapter | `src/eis/core/audit_anchor.py`, `audit_anchor_s3.py`, `eis anchor` CLI | `tests/test_audit_anchor.py`, `tests/test_audit_anchor_s3.py`, `tests/test_anchor_cli.py` | No real bucket provisioned or independently verified; external verification reports unavailable |
+| Provider egress redaction and audit | `src/eis/core/audit.py`, `model_gateway.py`, `redaction.py` | Provider/gateway tests; hosted `privacy` job | General network egress controller and ledger are not implemented |
+| Project-write backups | `ExecutionGateway` backup directory | `tests/test_approval_execution.py` | No restore command or backup/restore drill tooling |
+| Privacy guard | `eis privacy-check` | Hosted `privacy` job | Pattern-based; defence in depth only |
+| Integrity monitor (this slice) | `src/eis/core/integrity.py`, gating in CLI/API approval paths | `tests/test_integrity.py` | See §2 limits |
+
+---
+
+## 2. Integrity monitor (ADR-083)
+
+`eis.core.integrity.check_integrity(database, deep=..., anchor_service=...)` is read-only and
+bounded. It reports only statuses, counts, sequence numbers and fixed codes.
+
+Checked always:
+- Audit chain: recomputed event hashes, contiguous sequence from 1, previous-hash/genesis
+  binding (reusing the existing verifier).
+- Required cross-record references: delegation/synthesis terminals without starts, missing
+  parent tasks, validated results without a matching terminal hash, task links whose target
+  does not belong to the task, review records without tasks, approvals without policy
+  decisions, grants without packages.
+
+Checked on request:
+- `--deep`: SQLite `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+- `--anchor`: the latest recorded anchor receipt is verified through the explicitly
+  configured backend. States: `not_configured`, `unavailable`, `verified`, `mismatch`,
+  `failed`.
+
+Not checked / honest limits:
+- A valid chain prefix cannot prove tail truncation. Without an external receipt the
+  monitor reports `external_anchor_not_configured` instead of claiming detection.
+- It does not repair, truncate or rewrite anything, and does not scan file contents,
+  quarantine data or provider state.
+- Database corruption is reported as a safe unreadable code, never as raw SQLite text.
+
+Gating: `require_integrity` runs before approval grant/reject/execute in the CLI and before
+the approval decision/execute API routes. Failures return `integrity_check_failed`
+(HTTP 503 on the API) before any side effect.
+
+---
+
+## 3. Remaining M6 work
+
+- Provision and independently verify a real external anchor backend (operator item).
+- Backup/restore tooling and a restore drill that reproduces database and artifact hashes.
+- General network egress controller and ledger.
+- Incident-response runbook.
+- Windows limitation warnings in CLI/operator surfaces.
+- Broader approval UX (CLI/API).
+- Full M6 acceptance matrix when the remaining slices are implemented.
