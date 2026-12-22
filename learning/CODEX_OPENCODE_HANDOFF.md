@@ -1743,4 +1743,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** broader automatic role selection, task-state linking of synthesis records, conflict-resolution presentation and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (appended after push).**
+**Hosted result (feature commit `7e1eec1`):** run `50977081109` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
