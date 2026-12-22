@@ -246,6 +246,8 @@ Deletion requests record an audit event with scope and counts. A "delete project
 - Restore verifies the audit chain, foreign keys and artifact hashes before serving traffic.
 - A monthly restore drill is an M6 acceptance item; a failure blocks release.
 
+**Implemented (ADR-084):** `eis backup create|verify|restore` uses the SQLite online backup API, a versioned SHA-256 manifest (database, registered EIS-managed artifacts, sizes, timestamps, migration head, audit head/count), pre-acceptance integrity/foreign-key/audit-chain verification, and a confirmed staged restore into a new destination that refuses the live data directory and never rewrites a chain. Backups may contain private local data; the operator config directory and credentials are excluded.
+
 ## 13. Acceptance Criteria
 
 1. A project scan produces profile evidence with file hashes; deleting the project removes it from retrieval.

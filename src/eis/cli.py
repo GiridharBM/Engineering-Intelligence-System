@@ -41,6 +41,12 @@ from eis.core.audit_anchor import (
 )
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.backup import (
+    BackupError,
+    create_backup,
+    restore_backup,
+    verify_backup,
+)
 from eis.core.builtin_skills import BuiltinSkillError, load_builtin_catalog
 from eis.core.consent import ConsentGate
 from eis.core.delegation import (
@@ -243,6 +249,10 @@ integrity_app = typer.Typer(
     no_args_is_help=True, help="Bounded local database and audit-chain integrity checks."
 )
 app.add_typer(integrity_app, name="integrity")
+backup_app = typer.Typer(
+    no_args_is_help=True, help="Create, verify and restore local database backups."
+)
+app.add_typer(backup_app, name="backup")
 delegation_app = typer.Typer(
     no_args_is_help=True, help="Run and inspect bounded specialist delegations."
 )
@@ -3041,6 +3051,69 @@ def integrity_check(
         typer.echo(f"finding code={finding.code} severity={finding.severity}")
     if report.status == "failed":
         raise typer.Exit(1)
+
+
+def _backup_failure(exc: Exception) -> None:
+    code = getattr(exc, "code", None) or (
+        "backup_io_error" if isinstance(exc, OSError) else "backup_failed"
+    )
+    typer.echo(f"backup_error: {code}", err=True)
+    raise typer.Exit(1) from None
+
+
+def _echo_verification(status: str, verification: object) -> None:
+    typer.echo(
+        f"backup status={status} "
+        f"database_sha256={verification.database_sha256} "  # type: ignore[attr-defined]
+        f"artifacts={verification.artifact_count} "  # type: ignore[attr-defined]
+        f"audit_events={verification.audit_event_count} "  # type: ignore[attr-defined]
+        f"migration_head={verification.migration_head}"  # type: ignore[attr-defined]
+    )
+
+
+@backup_app.command("create")
+def backup_create(destination: Path = typer.Argument(...)) -> None:  # noqa: B008
+    """Create one verified, private backup directory (never overwrites)."""
+    settings = load_settings(require_provider=False)
+    try:
+        manifest = create_backup(default_database(settings), settings.data_dir, destination)
+    except (BackupError, OSError) as exc:
+        _backup_failure(exc)
+    typer.echo(
+        f"backup status=created database_sha256={manifest.database.sha256} "
+        f"artifacts={len(manifest.artifacts)} audit_events={manifest.audit_event_count} "
+        f"migration_head={manifest.migration_head}"
+    )
+
+
+@backup_app.command("verify")
+def backup_verify(backup_dir: Path = typer.Argument(...)) -> None:  # noqa: B008
+    """Verify manifest, hashes, SQLite integrity, foreign keys and audit continuity."""
+    try:
+        verification = verify_backup(backup_dir)
+    except (BackupError, OSError) as exc:
+        _backup_failure(exc)
+    _echo_verification("verified", verification)
+
+
+@backup_app.command("restore")
+def backup_restore(
+    backup_dir: Path = typer.Argument(...),  # noqa: B008
+    destination: Path = typer.Argument(...),  # noqa: B008
+    confirm: bool = typer.Option(
+        False, "--confirm", help="Required explicit confirmation of the restore."
+    ),
+) -> None:
+    """Restore into a new destination after full verification (never overwrites)."""
+    if not confirm:
+        typer.echo("backup_error: restore_confirmation_required", err=True)
+        raise typer.Exit(1)
+    settings = load_settings(require_provider=False)
+    try:
+        verification = restore_backup(backup_dir, destination, live_data_dir=settings.data_dir)
+    except (BackupError, OSError) as exc:
+        _backup_failure(exc)
+    _echo_verification("restored", verification)
 
 
 @role_app.command("list")

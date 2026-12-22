@@ -94,6 +94,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-081 | Six-role deterministic selection, total review budgets and durable task-specialist links | Accepted |
 | ADR-082 | Bounded read-only review timeline with unresolved-conflict presentation and durable role-decision records | Accepted |
 | ADR-083 | Bounded local integrity monitor and protected-path gating (no automatic repair) | Accepted |
+| ADR-084 | Verified SQLite backup manifests and staged, non-overwriting restore | Accepted |
 
 ---
 
@@ -1270,6 +1271,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Explicit CLI.** `eis integrity check [--deep] [--anchor]` prints the summary and findings; it exits nonzero only when the report status is `failed` (degraded warnings such as an unavailable anchor exit zero).
 
 **Consequences.** M6 has an integrity baseline that fails closed on the protected paths without weakening existing policy, approval, T2 isolation or recovery guarantees. Real external anchor provisioning, backup/restore tooling, a general egress ledger and the incident-response runbook remain M6 work (see `M6_SECURITY_BASELINE.md`).
+
+---
+
+## ADR-084 — Verified SQLite backup manifests and staged restore
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** The memory architecture requires a consistent database backup, artifact hashes, and restore verification of the audit chain, foreign keys and artifact hashes before serving traffic. M6's baseline recorded restore tooling as a gap. Backups contain private local data, and a restore must never overwrite the live database or silently repair a damaged chain.
+
+**Decision.**
+- **Consistent snapshot.** `eis backup create <destination>` uses SQLite's online backup API, which includes committed WAL frames, then normalizes the snapshot copy to one self-contained database file. The database is stored as `db/eis.sqlite3`, mirroring the data directory.
+- **Versioned manifest.** `manifest.json` (`eis-backup-v1`) records the tool version, creation timestamp, SHA-256 and size for the database and every artifact, the migration head, and the audit head hash and event count. Identifiers are validated relative POSIX paths only.
+- **Registered artifacts only.** Included artifacts are those required by existing storage contracts: project-write backups referenced by `execution_runs.backup_id` (`backups/<id>.bin`) and quarantined package trees referenced by `skill_packages.quarantine_relpath` (`skill-quarantine/...`). Walks use `lstat`, reject symlinks, junctions and special files, and are bounded by file count and total size; a registered artifact that is missing fails closed. The operator configuration directory (tokens, `.env`), arbitrary project roots and unrelated files are never included.
+- **Verification before acceptance.** A backup is accepted only after every hash and size matches, `PRAGMA integrity_check` is `ok`, `PRAGMA foreign_key_check` is empty, the audit chain verifies read-only with contiguous sequence and genesis binding, and the head hash, event count and migration head match the manifest. `eis backup verify` performs the same checks on an existing backup.
+- **Non-overwriting staged restore.** `eis backup restore <backup> <destination> --confirm` requires explicit confirmation, refuses an existing destination, the live data directory (or any ancestor of it) and a destination inside the backup. It fully verifies first, copies into a private staging directory, re-verifies the staged tree, then finalizes with one atomic rename. Failure removes only the staging directory it created. No code path repairs, truncates or rewrites a damaged audit chain.
+- **Privacy.** Backup directories are private (0700 directories, 0600 files). CLI output reports status codes, counts and hashes only, never paths, payloads or content. Documentation states that backups may contain private incident text, prompts, approvals and other local data.
+
+**Consequences.** Operators have explicit, verified backup and restore commands and a restore drill path. The monthly restore drill remains an M6 acceptance item, and a real external anchor backend, egress ledger and incident-response runbook remain M6 work.
 
 ---
 
