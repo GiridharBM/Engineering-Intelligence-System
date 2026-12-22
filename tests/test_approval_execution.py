@@ -649,7 +649,13 @@ def test_cli_approval_propose_grant_execute_and_reject(
 
     shown = runner.invoke(app, ["approval", "show", approval_id])
     assert shown.exit_code == 0, shown.output
-    assert "-original" in shown.output and "+updated" in shown.output
+    assert "risk_class=A3" in shown.output
+    assert "diff_available=true" in shown.output
+    assert "material_complete=true" in shown.output
+    assert "-original" not in shown.output and "+updated" not in shown.output
+    reviewed = runner.invoke(app, ["approval", "review", approval_id])
+    assert reviewed.exit_code == 0, reviewed.output
+    assert "-original" in reviewed.output and "+updated" in reviewed.output
     assert digest in shown.output
 
     listed = runner.invoke(app, ["approval", "list"])

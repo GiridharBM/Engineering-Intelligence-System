@@ -188,6 +188,16 @@ def test_approval_routes_require_authentication(tmp_path: Path, monkeypatch) -> 
 def test_bad_digest_is_rejected_and_changes_nothing(tmp_path: Path, monkeypatch) -> None:
     client, database, _, _, token_and_digest = _prepare(tmp_path, monkeypatch)
     approval_id, digest = token_and_digest.rsplit(":", 1)
+    detail = client.get(f"/api/v1/approvals/{approval_id}", headers=AUTH)
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["risk_class"] == "A3"
+    assert body["expired"] is False
+    assert body["material_complete"] is True
+    assert body["requires_confirmation"] is True
+    assert body["reversible"] is True
+    assert body["backup_status"] == "not_yet_created"
+    assert body["policy_decision_id"]
     bad = {"decision": "approve", "digest": "f" * 64}
     response = client.post(f"/api/v1/approvals/{approval_id}/decision", json=bad, headers=AUTH)
     assert response.status_code == 409

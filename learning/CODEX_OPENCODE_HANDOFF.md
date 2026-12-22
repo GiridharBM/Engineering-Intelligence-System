@@ -1879,3 +1879,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, broader approval UX and egress UI. **M6 remains in progress.** M5 software acceptance is passed; M1 external items remain operator/admin verification.
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 fifth slice: consistent approval review UX)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-083-086, the M6 baseline, the approval services and `ApprovalRecord`, execution permission model §6.3, and the existing CLI/API approval contracts. Kept private material behind explicit local actions, reused the existing approval stores/gateways/policy gates, and made decisions fail closed on stale or incomplete material instead of adding new approval paths.
+
+**Implemented:** new `eis.core.approval_review` (ADR-087) with `build_approval_review`, `require_review_ready` and `bounded_diff`. The summary covers A3/A4/A5 action, risk class, status, expiry state, recorded policy decision/version/hash, digest-bound confirmation requirement, reversibility, backup status, material completeness with safe issue codes, diff availability/truncation and the confirmation digest — never target paths, diffs, content or policy text. CLI `approval show` is now summary-only; new `approval review` is the explicit local action printing the exact target and a bounded truncation-marked diff (`--full-diff` for the stored diff, A5 keeps its safe activation metadata). `approval grant` validates review material, expiry and the recorded policy binding before digest comparison and the risk-aware confirmation prompt. The authenticated approval summary/detail API adds only the safe review fields (risk class, expired, reversible, backup status, material completeness, requires confirmation, policy decision ID); private A3 diff exposure is unchanged. No automatic approval, execution or permission expansion was added.
+
+**Tests and docs:** new `tests/test_approval_review.py` (6 tests) covers A3/A4/A5 summaries, private summary output, expired/rejected/consumed states, incomplete material and changed policy bindings blocking decisions, and bounded diff truncation; `tests/test_api_approvals.py` additionally asserts the safe review fields and unchanged state after a bad digest. Added ADR-087 and updated the roadmap, API specification, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** focused approval suites -> **13 passed**; full `pytest -q` -> ****759 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation)**; `ruff check .` -> All checks passed; `ruff format --check .` -> 208 files already formatted; `mypy src` -> 120 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit, wheel verification and Markdown links run before the commit.
+
+**Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, broader approval UX beyond this slice, egress UI. **M6 remains in progress.**
+
+**Hosted result (appended after push).**

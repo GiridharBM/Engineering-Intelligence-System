@@ -97,6 +97,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-084 | Verified SQLite backup manifests and staged, non-overwriting restore | Accepted |
 | ADR-085 | Centralized egress authorization with address pinning and a content-free audited ledger | Accepted |
 | ADR-086 | Hardened T1 process-tree termination with bounded escalation and platform limitation reporting | Accepted |
+| ADR-087 | Consistent private-by-default approval review summaries with pre-decision material validation | Accepted |
 
 ---
 
@@ -1327,6 +1328,23 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - `eis doctor` and approval-execution output state the Windows T1 limitation.
 
 **Consequences.** Timeout, cancellation and overflow paths terminate the process tree where the platform supports it, and cleanup failures are visible. T1 remains a containment control, not a Windows security boundary; T2 stays required for untrusted content.
+
+---
+
+## ADR-087 — Consistent approval review UX
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** A3, A4 and A5 approvals had different CLI presentations, `approval show` printed private diffs by default, and decisions did not validate that the review material was complete, unexpired and still policy-bound before changing state.
+
+**Decision.**
+- One `build_approval_review` summary for A3/A4/A5: action, risk class, status, expiry state, recorded policy decision/version/hash, digest-bound confirmation requirement, reversibility, backup status, material completeness with safe issue codes, diff availability/truncation and the confirmation digest. It contains no target path, diff, content or policy text.
+- `eis approval show` prints only that summary (plus a decision note). `eis approval review` is the explicit local action that prints the exact target and a bounded diff preview (truncation identified; `--full-diff` prints the stored diff). A5 continues to show safe activation metadata.
+- `eis approval grant` builds the review first and blocks on incomplete material, expiry or a changed recorded policy binding before any confirmation or state change. The existing digest comparison and risk-aware interactive confirmation remain, now named for the record's risk class.
+- The authenticated approval summary/detail API gains only safe review fields (risk class, expired, reversible, backup status, material completeness, confirmation requirement, policy decision ID); private diff exposure is unchanged. Gateways and services still recheck bindings before approval and execution, and integrity/audit atomicity is preserved.
+- No automatic approval, execution or permission expansion is introduced.
+
+**Consequences.** Approval review is consistent and private by default across the CLI and API, and decisions fail closed on stale or incomplete material. Raw policy text, paths and content stay behind explicit local actions.
 
 ---
 
