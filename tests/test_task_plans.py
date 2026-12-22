@@ -301,7 +301,7 @@ def test_migration_upgrades_previous_release_without_data_loss(tmp_path: Path) -
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-    assert version == "0029_specialist_review_records"
+    assert version == "0030_egress_ledger"
     assert {"task_plans", "task_plan_steps"} <= tables
 
 

@@ -23,6 +23,7 @@ from eis.adapters.models.base import (
 from eis.config import DataClass, ModelProviderName
 from eis.core.audit import AuditSink, CallStatus, EgressDecision, ModelCallAudit
 from eis.core.consent import ConsentGate
+from eis.core.egress import EgressAuthorizer, egress_call
 from eis.core.redaction import redact_text
 
 _SAFE_PROVIDER_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
@@ -37,10 +38,12 @@ class ModelGateway:
         provider: ModelProvider,
         consent_gate: ConsentGate,
         audit_sink: AuditSink,
+        egress: EgressAuthorizer | None = None,
     ) -> None:
         self._provider = provider
         self._consent_gate = consent_gate
         self._audit_sink = audit_sink
+        self._egress = egress
 
     @property
     def provider(self) -> ModelProvider:
@@ -99,7 +102,16 @@ class ModelGateway:
         try:
             # The provider receives a redacted copy; the audit keeps the original
             # request hash for correlation and never stores message content.
-            response = await self._provider.complete(redact_completion_request(request))
+            if self._egress is None:
+                response = await self._provider.complete(redact_completion_request(request))
+            else:
+                with egress_call(
+                    self._egress,
+                    scope=provider_name,
+                    data_class=data_class,
+                    purpose="model_call",
+                ):
+                    response = await self._provider.complete(redact_completion_request(request))
         except ProviderError:
             self._audit_sink.record_model_call(
                 _audit_record(

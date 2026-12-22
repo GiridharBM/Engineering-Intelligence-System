@@ -1841,3 +1841,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M6:** monthly restore drill (operator), real external anchor backend, general network egress ledger, incident-response runbook, Windows limitation warnings and broader approval UX. **M6 remains in progress.** M5 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-22 - OpenCode (M6 third slice: centralized egress authorization and ledger)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the M6 security baseline, execution/permission model, security architecture, threat model, provider gateway, PAM adapter, policy engine, consent gate and audit services. Chose one shared destination authorizer for provider and PAM traffic, strict URL/address validation with connection pinning, and an append-only audit-linked ledger written before any outbound connection.
+
+**Implemented:** new `eis.core.egress` (ADR-085): strict URL parsing (http/https only, no userinfo/fragments/backslashes, DNS-name or IP-literal hosts, no numeric/octal/hex/leading-zero IPv4 forms, ports 1-65535); resolved-address classification (public-name-to-loopback `loopback_resolution`, private/link-local/reserved/multicast `private_address`, loopback destinations must resolve only to loopback, HTTPS required off loopback, HTTP loopback allowed only with policy); C3 denied outright; data-class consent through `ConsentGate`; recorded `egress.connect` policy allow on `host:<scheme>://<host>:<port>` (default deny; bracketed IPv6 now accepted by the policy host resource); grants pin one authorized address while preserving Host and TLS SNI; `EgressTransport` re-authorizes, pins, buffers with a bounded response cap and records outcomes; PAM pins its own request URL and Host header. Migration `0030_egress_ledger` adds append-only `egress_ledger_events` (authorized/denied/outcome; outcomes require matching authorization; update/delete blocked) written atomically with content-free `egress_authorized|denied|outcome` audit events. `ModelGateway` sets the egress call context and `build_sqlite_gateway` injects an egress-enabled httpx client when a policy service is supplied. CLI adds `eis egress status|ledger`. T2 remains network-disabled.
+
+**Tests and docs:** new `tests/test_egress.py` (16 tests) covers default denial, explicit allow, expired/revoked consent, C3 denial, URL/scheme/userinfo/port/IP-form validation, IPv4/IPv6 and SSRF/private/loopback resolution, HTTPS enforcement, rebinding-resistant pinning with Host/SNI, no redirect following, response-size caps, policy and audit failure preventing transport invocation, safe append-only ledger persistence, and PAM using the pinned destination. Updated the migration-head assertions, `scripts/verify_wheel.py`, ADR index/ADR-085, M6 baseline, roadmap M6 third slice, security architecture, threat model, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused storage/egress/integrity/PAM selection -> **41 passed**; full `pytest -q` -> **747 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 205 files already formatted; `mypy src` -> 119 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass; Markdown links 52 files / 333 links / 0 broken.
+
+**Remaining M6:** real external anchor backend, monthly restore drill, incident-response runbook, Windows limitation warnings, broader approval UX and egress UI. **M6 remains in progress.** M5 software acceptance is passed; M1 external items remain operator/admin verification.
+
+**Hosted result (appended after push).**

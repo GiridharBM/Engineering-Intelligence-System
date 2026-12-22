@@ -31,6 +31,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from eis.core.egress import EgressAuthorizer, EgressDenied, EgressRequest, pinned_url
+
 PAM_API_MAJOR = 1
 PAM_TIMEOUT_SECONDS = 3.0
 PAM_MAX_RESPONSE_BYTES = 256 * 1024
@@ -162,9 +164,11 @@ class HttpPAMAdapter:
         authorize: Authorize,
         client: httpx.Client | None = None,
         clock_ms: Callable[[], int] | None = None,
+        egress: EgressAuthorizer | None = None,
     ) -> None:
         self._config = config
         self._authorize = authorize
+        self._egress = egress
         self._client = client or httpx.Client(timeout=PAM_TIMEOUT_SECONDS, follow_redirects=False)
         self._owns_client = client is None
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
@@ -201,14 +205,40 @@ class HttpPAMAdapter:
     ) -> tuple[dict[str, object] | None, PamNotice | None]:
         """One bounded request with a single connect retry; content-free notices."""
         url = f"{self._config.base_url}{path}"
+        grant = None
+        request_url = url
+        headers = self._headers()
+        if self._egress is not None:
+            try:
+                grant = self._egress.authorize(
+                    EgressRequest(url=url, scope="pam", data_class="C1", purpose="pam_query")
+                )
+            except EgressDenied:
+                self._record_failure()
+                return None, "service_error"
+            request_url = pinned_url(grant, url)
+            headers["Host"] = grant.host_header
+        started = time.monotonic()
+
+        def finish(reason: str, *, status: int | None = None, size: int | None = None) -> None:
+            if grant is not None:
+                self._egress.record_outcome(  # type: ignore[union-attr]
+                    grant,
+                    status_code=status,
+                    response_bytes=size,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    reason_code=reason,
+                )
+
         attempts = 0
         while True:
             attempts += 1
             try:
                 with self._client.stream(
-                    method, url, headers=self._headers(), json=json_body
+                    method, request_url, headers=headers, json=json_body
                 ) as response:
                     if response.status_code >= 400:
+                        finish("http_error", status=response.status_code, size=0)
                         self._record_failure()
                         return None, "service_error"
                     chunks: list[bytes] = []
@@ -216,25 +246,31 @@ class HttpPAMAdapter:
                     for chunk in response.iter_bytes():
                         total += len(chunk)
                         if total > PAM_MAX_RESPONSE_BYTES:
+                            finish("response_too_large", status=response.status_code, size=total)
                             self._record_failure()
                             return None, "invalid_response"
                         chunks.append(chunk)
                     raw = b"".join(chunks)
+                    finish("completed", status=response.status_code, size=total)
                     break
             except httpx.ConnectTimeout:
                 if attempts == 1:
                     continue
+                finish("timeout")
                 self._record_failure()
                 return None, "timeout"
             except httpx.ConnectError:
                 if attempts == 1:
                     continue
+                finish("transport_error")
                 self._record_failure()
                 return None, "service_error"
             except httpx.TimeoutException:
+                finish("timeout")
                 self._record_failure()
                 return None, "timeout"
             except httpx.HTTPError:
+                finish("transport_error")
                 self._record_failure()
                 return None, "service_error"
         try:

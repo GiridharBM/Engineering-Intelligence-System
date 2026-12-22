@@ -95,6 +95,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-082 | Bounded read-only review timeline with unresolved-conflict presentation and durable role-decision records | Accepted |
 | ADR-083 | Bounded local integrity monitor and protected-path gating (no automatic repair) | Accepted |
 | ADR-084 | Verified SQLite backup manifests and staged, non-overwriting restore | Accepted |
+| ADR-085 | Centralized egress authorization with address pinning and a content-free audited ledger | Accepted |
 
 ---
 
@@ -1289,6 +1290,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Privacy.** Backup directories are private (0700 directories, 0600 files). CLI output reports status codes, counts and hashes only, never paths, payloads or content. Documentation states that backups may contain private incident text, prompts, approvals and other local data.
 
 **Consequences.** Operators have explicit, verified backup and restore commands and a restore drill path. The monthly restore drill remains an M6 acceptance item, and a real external anchor backend, egress ledger and incident-response runbook remain M6 work.
+
+---
+
+## ADR-085 — Centralized egress authorization with address pinning
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** Provider and PAM traffic left the process through httpx clients that relied on provider-scoped consent and URL configuration, without one shared destination authorization, address validation or durable egress ledger. M6 requires default deny, C3 confinement, SSRF/DNS-rebinding resistance and content-free recording.
+
+**Decision.**
+- **One shared authorizer.** `eis.core.egress.EgressAuthorizer` is used by provider traffic (through the gateway and an `EgressTransport`) and by `HttpPAMAdapter`. Every request names an explicit destination (scheme, host, port), a scope (provider or `pam`) and a data class.
+- **Strict parsing.** Only `http`/`https`, no userinfo, fragments, backslashes or control characters; hosts must be a valid DNS name or an IP literal (numeric/octal/hex and leading-zero IPv4 forms are rejected); ports are 1-65535.
+- **Address validation.** Resolved addresses are classified: a public name resolving to loopback is `loopback_resolution`, any private/link-local/reserved/multicast/unspecified address is `private_address`, a loopback destination must resolve only to loopback, and non-loopback destinations require HTTPS. Loopback HTTP remains allowed only with an explicit policy rule, matching the documented provider configuration.
+- **Consent and policy.** C3 is denied outright. Consent for the scope and data class is required (C2 included) through the existing `ConsentGate`. A recorded policy decision for `egress.connect` on `host:<scheme>://<host>:<port>` must allow; default deny. The `host` resource accepts bracketed IPv6 literals.
+- **Pinned connection.** The grant carries one validated resolved address; the transport rewrites the connection URL to that address while preserving the `Host` header and TLS SNI, so a second DNS answer cannot redirect the connection. Redirects are not followed; a redirect target would require a new authorization.
+- **Bounds and ledger.** The transport caps buffered response bytes; PAM keeps its own timeout, response cap and circuit breaker. Authorization, denials and outcomes are written to append-only `egress_ledger_events` (migration `0030`) atomically with content-free audit events before any connection is made (outcomes after). Only scheme/host/port/addresses/data class/status/byte counts/duration and policy/consent IDs are recorded; paths, queries, bodies, prompts, credentials and tokens never are.
+- **T2 unchanged.** Container execution remains network-disabled.
+
+**Consequences.** Provider and PAM egress now pass one least-privilege destination check with SSRF/rebinding resistance and a durable ledger. Operators must add `egress.connect` rules for destinations they intend to allow (default deny); the real external anchor, egress UI and remaining M6 items stay open.
 
 ---
 
