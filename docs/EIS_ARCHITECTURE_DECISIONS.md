@@ -90,6 +90,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-077 | Specialist role registry, capability ceilings and typed delegation contracts (contracts only) | Accepted |
 | ADR-078 | Durable append-only specialist delegation records and bounded execution through the existing gateway/policy/audit | Accepted |
 | ADR-079 | Primary synthesis with deterministic evidence aggregation, preserved conflicts/dissent and restart-safe validated results | Accepted |
+| ADR-080 | Opt-in specialist review in the task lifecycle with deterministic role selection and authorized local evidence | Accepted |
 
 ---
 
@@ -1193,6 +1194,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Narrow CLI.** `eis synthesis run|status|list|recover`. Default output is metadata only; aggregated statements and the optional model overview print only under explicit flags, bounded and labeled untrusted.
 
 **Consequences.** Restart-safe synthesis over validated specialist results exists with deterministic evidence and conflict preservation, without automatic delegation or orchestration. A real evidence-ledger resolver, task-state integration, primary plan synthesis and UI timelines remain future work; M5 is not complete.
+
+---
+
+## ADR-080 — Opt-in specialist review in the task lifecycle
+
+**Status:** Accepted 2026-12-22.
+
+**Context.** ADR-077 to ADR-079 provide immutable specialist roles, strict delegation contracts, durable bounded delegation records and primary synthesis. M5 still needs an explicit opt-in path that ties delegation and synthesis into durable task execution, with a real evidence resolver and no duplicate provider calls across cancellation, restart or audit failure.
+
+**Decision.**
+- **Explicit opt-in, existing behavior preserved.** `eis ask --delegate` is the only automatic path; without it the task runtime executes exactly as before. No default role, no background run and no UI timeline is added.
+- **Deterministic role selection.** A fixed, documented rule set maps the task goal to roles: the debugging role is selected when the goal contains a whole-word failure-investigation signal (`bug`, `crash`, `debug`, `error`, `exception`, `fail`, `failed`, `failure`, `regression`, `root cause`, `traceback`). No match selects nothing. Only the debugging role participates in this slice; other roles remain explicit through `eis delegation run`.
+- **Integration at the human-review boundary.** While the task is running, the plan's `human_review` step triggers the specialist review before the task transitions to blocked. The primary plan result is preserved. A review contract/policy failure is surfaced as a content-free `specialist_error` on the outcome; an audit failure propagates and leaves the task running for explicit recovery rather than recording a partial success.
+- **Reused services and budgets.** The review calls the ADR-078 `run_delegation` and ADR-079 `synthesize_delegations` services with the role's own limits as hard budgets. Depth remains 1 (specialist parents cannot delegate), child-task budget remains 0 for specialists, and every specialist call rechecks policy, consent and effective capabilities through the existing gates.
+- **No duplicate work.** Existing delegation records for the parent are reused: a running (orphaned) record raises `delegation_unverified` and requires explicit `eis delegation recover`; a terminal record for a role is never reissued automatically. Synthesis is idempotent per input hash, so a restart after completion returns the stored record without another model call. Resumed plans never auto-delegate.
+- **Authorized local evidence.** A real `LocalEvidenceResolver` verifies opaque evidence references against local rows and task scope: tasks in the same session; execution and incident records in the parent's project or unscoped; approvals, delegations and syntheses bound to the parent task; packages and grants from the global local registry. Unknown or out-of-scope references are unknown, and unknown references cannot support facts (synthesis fails closed with `unknown_evidence`).
+- **Primary result and privacy.** The review outcome carries ranked hypotheses with discriminating checks, uncertainty, conflicts and dissent into the plan outcome. Default CLI output prints only roles, statuses, counts and hashes; `task status` additionally shows stored delegation/synthesis metadata. Specialist statements, prompts and raw output never enter audit payloads or default output.
+
+**Consequences.** A debugging task can now opt into delegation, evidence validation and synthesis as one durable, bounded, auditable operation with explicit recovery. Broader role selection, task-state linking of synthesis records, conflict presentation and UI timelines remain future slices; M5 is not complete.
 
 ---
 

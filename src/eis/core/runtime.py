@@ -30,6 +30,7 @@ from eis.adapters.models.base import (
 )
 from eis.core.audit_chain import AuditIntegrityError
 from eis.core.builtin_skills import BuiltinSkill, BuiltinSkillError, builtin_skill_for_name
+from eis.core.delegation import DelegationError
 from eis.core.model_envelope import (
     AnswerEnvelope,
     ModelEnvelopeError,
@@ -63,7 +64,17 @@ from eis.core.skill_invocations import (
     effective_capability_hash,
     safe_failed_reason,
 )
-from eis.core.specialists import role_guidance, specialist_role_for_principal
+from eis.core.specialist_review import (
+    SpecialistReviewConfig,
+    SpecialistReviewOutcome,
+    review_task,
+)
+from eis.core.specialists import (
+    SpecialistError,
+    role_guidance,
+    specialist_role_for_principal,
+)
+from eis.core.synthesis import SynthesisError
 from eis.policy import Action, PolicyContext, PolicyRequest, Principal, Resource
 
 SessionStatus = Literal["active", "idle", "closed"]
@@ -231,6 +242,8 @@ class PlanOutcome:
     proposal_text: str | None = None
     approval_id: str | None = None
     approval_digest: str | None = None
+    specialist_review: SpecialistReviewOutcome | None = None
+    specialist_error: str | None = None
 
 
 class SessionTaskRepository(Protocol):
@@ -377,6 +390,7 @@ class SessionTaskRuntime:
         project_tools: ReadOnlyProjectTools | None = None,
         plans: PlanRepository | None = None,
         write_proposals: WriteProposalSubmitter | None = None,
+        specialist_review: SpecialistReviewConfig | None = None,
     ) -> None:
         self._repository = repository
         self._policy = policy
@@ -384,6 +398,7 @@ class SessionTaskRuntime:
         self._project_tools = project_tools
         self._plans = plans
         self._write_proposals = write_proposals
+        self._specialist_review = specialist_review
         self._principal = _agent_principal(principal).canonical
         if not 1 <= max_tokens <= 8192:
             raise ValueError("max_tokens must be between 1 and 8192")
@@ -910,7 +925,7 @@ class SessionTaskRuntime:
             return await self.run_task(task.task_id)
         return TaskOutcome(task, skill_invocation=self._repository.get_invocation_for_task(task_id))
 
-    async def run_plan(self, task_id: str) -> PlanOutcome:
+    async def run_plan(self, task_id: str, *, delegate: bool = False) -> PlanOutcome:
         """Generate, persist and run one bounded plan of read-only steps."""
         task = self._repository.get_task(task_id)
         if task is None:
@@ -1044,6 +1059,7 @@ class SessionTaskRuntime:
             token_usage,
             request_hash,
             response_hash,
+            delegate=delegate,
         )
         return replace(outcome, proposal_text=redact_text(envelope.canonical_text))
 
@@ -1059,6 +1075,7 @@ class SessionTaskRuntime:
         response_hash: str,
         *,
         existing_running: bool = False,
+        delegate: bool = False,
     ) -> PlanOutcome:
         assert self._plans is not None
         plan = (
@@ -1115,6 +1132,29 @@ class SessionTaskRuntime:
                 record = records[step.id]
 
                 if step.tool == "human_review":
+                    review: SpecialistReviewOutcome | None = None
+                    review_error: str | None = None
+                    if (
+                        delegate
+                        and self._specialist_review is not None
+                        and self._gateway is not None
+                    ):
+                        try:
+                            review = await review_task(
+                                self._specialist_review,
+                                tasks=self._repository,
+                                policy=self._policy,
+                                engine=self._policy.engine,
+                                gateway=self._gateway,
+                                parent_task_id=task.task_id,
+                                goal=task.goal,
+                                session_id=task.session_id,
+                                project_id=session.project_id,
+                            )
+                        except AuditIntegrityError:
+                            raise
+                        except (DelegationError, SynthesisError, SpecialistError) as exc:
+                            review_error = exc.code
                     self._plans.transition_step(
                         record.step_id,
                         expected_status="pending",
@@ -1140,6 +1180,8 @@ class SessionTaskRuntime:
                         ),
                         blocked,
                         tuple(self._plans.list_steps(plan.plan_id)),
+                        specialist_review=review,
+                        specialist_error=review_error,
                     )
 
                 if step.tool == WRITE_PROPOSAL_TOOL:
