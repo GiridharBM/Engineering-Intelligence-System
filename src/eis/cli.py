@@ -55,7 +55,7 @@ from eis.core.ecs import (
     TargetApplicability,
     score_incident,
 )
-from eis.core.evidence import local_evidence_factory
+from eis.core.evidence import LocalEvidenceResolver, local_evidence_factory
 from eis.core.execution import ExecutionDenied, ExecutionGateway
 from eis.core.git_metadata import GitMetadataError, read_git_metadata
 from eis.core.incidents import (
@@ -155,6 +155,7 @@ from eis.core.synthesis import (
     synthesize_delegations,
 )
 from eis.core.task_approval import RegisteredProjectWriteProposer
+from eis.core.timeline import TimelineEntry, TimelineError, build_timeline
 from eis.policy import (
     PolicyEngine,
     PolicyError,
@@ -176,6 +177,7 @@ from eis.storage.policy_decision_store import PolicyDecisionStore
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.project_roots import ProjectRootStore
 from eis.storage.project_scans import ProjectScanStore
+from eis.storage.review_records import SqliteReviewRecordStore
 from eis.storage.sessions import SessionTaskStore
 from eis.storage.skills import SkillPackageStore
 from eis.storage.synthesis import SqliteSynthesisStore
@@ -559,6 +561,7 @@ def _session_runtime(
             delegations=SqliteDelegationStore(database),
             syntheses=SqliteSynthesisStore(database),
             links=SqliteTaskLinkStore(database),
+            reviews=SqliteReviewRecordStore(database),
             evidence_for_task=local_evidence_factory(database),
         ),
     )
@@ -658,6 +661,28 @@ def _plan_summary(plan: PlanRecord, steps: Sequence[PlanStepRecord]) -> str:
         f"stop_reason={plan.stop_reason or 'none'} steps={len(steps)} "
         f"completed={completed} created_at_ms={plan.created_at_ms}"
     )
+
+
+def _timeline_line(entry: TimelineEntry) -> str:
+    stamp = datetime.fromtimestamp(entry.at_ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    parts = [f"at={stamp}", f"kind={entry.kind}", f"status={entry.status}"]
+    if entry.role is not None:
+        parts.append(f"role={entry.role}")
+    if entry.reason_code is not None:
+        parts.append(f"reason={entry.reason_code}")
+    if entry.delegation_id is not None:
+        parts.append(f"delegation_id={entry.delegation_id}")
+    if entry.synthesis_id is not None:
+        parts.append(f"synthesis_id={entry.synthesis_id}")
+    parts.append(f"linked={str(entry.linked).lower()}")
+    parts.append(f"evidence={len(entry.evidence_refs)}")
+    if entry.unauthorized_evidence:
+        parts.append(f"unauthorized_evidence={entry.unauthorized_evidence}")
+    if entry.aggregate_status is not None:
+        parts.append(f"aggregate={entry.aggregate_status}")
+    if entry.result_available is not None:
+        parts.append(f"result_available={str(entry.result_available).lower()}")
+    return " ".join(parts)
 
 
 def _proposal_preview(text: str) -> str:
@@ -2558,6 +2583,65 @@ def task_status(task_id: str = typer.Argument(...)) -> None:
         typer.echo(f"review_links={len(links)}")
         for link in links:
             typer.echo(f"link kind={link.kind} record_id={link.record_id}")
+
+
+@task_app.command("timeline")
+def task_timeline(
+    task_id: str = typer.Argument(...),
+    limit: int = typer.Option(20, min=1, max=50),
+    after: str | None = typer.Option(None, "--after", help="Opaque cursor from a prior page."),
+    show_details: bool = typer.Option(
+        False, "--show-details", help="Print bounded hypotheses, conflicts and dissent."
+    ),
+) -> None:
+    """Read-only review timeline; never runs specialists or mutates state."""
+    try:
+        database = default_database(load_settings(require_provider=False))
+        tasks = SessionTaskStore(database)
+        if not re.fullmatch(r"tsk_[0-9a-f]{32}", task_id):
+            raise ValueError("invalid_task")
+        task = tasks.get_task(task_id)
+        if task is None:
+            raise ValueError("task_not_found")
+        session = tasks.get_session(task.session_id)
+        page = build_timeline(
+            task_id,
+            tasks=tasks,
+            links=SqliteTaskLinkStore(database),
+            delegations=SqliteDelegationStore(database),
+            syntheses=SqliteSynthesisStore(database),
+            reviews=SqliteReviewRecordStore(database),
+            resolver=LocalEvidenceResolver(
+                database,
+                session_id=task.session_id,
+                project_id=session.project_id if session is not None else None,
+                parent_task_id=task_id,
+            ),
+            limit=limit,
+            after=after,
+        )
+    except (ValueError, TimelineError) as exc:
+        code = getattr(exc, "code", None) or str(exc)
+        typer.echo(f"timeline_error: {code}", err=True)
+        raise typer.Exit(1) from None
+    for entry in page.entries:
+        typer.echo(_timeline_line(entry))
+        if show_details:
+            for hypothesis in entry.hypotheses:
+                check = _proposal_preview(redact_text(hypothesis.discriminating_check))
+                typer.echo(
+                    f"  hypothesis rank={hypothesis.rank} "
+                    f"confidence={hypothesis.confidence:.2f} check={check}"
+                )
+            for label, records in (("conflict", entry.conflicts), ("dissent", entry.dissent)):
+                for conflict in records:
+                    statement = _proposal_preview(redact_text(" | ".join(conflict.statements)))
+                    typer.echo(
+                        f"  {label} status={conflict.status} "
+                        f"sources={','.join(conflict.sources)} statements={statement}"
+                    )
+    if page.next_cursor is not None:
+        typer.echo(f"next_after={page.next_cursor}")
 
 
 @task_app.command("list")

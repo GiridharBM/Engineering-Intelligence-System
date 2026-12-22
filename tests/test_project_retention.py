@@ -148,7 +148,7 @@ def test_migration_upgrade_from_0012_adds_tombstones(tmp_path: Path) -> None:
     _upgrade()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0028_task_specialist_links"
+            "0029_specialist_review_records"
         )
         assert (
             connection.execute("SELECT COUNT(*) FROM project_retention_tombstones").fetchone()[0]

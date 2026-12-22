@@ -16,6 +16,7 @@ records are written atomically with content-free audit events.
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -29,7 +30,13 @@ from eis.core.delegation import (
 )
 from eis.core.model_gateway import ModelGateway
 from eis.core.policy_service import PolicyService
-from eis.core.specialists import DelegationConstraints, SpecialistError, SpecialistRole, get_role
+from eis.core.review_records import ReviewRecordStore, ReviewRoleDecision
+from eis.core.specialists import (
+    DelegationConstraints,
+    SpecialistError,
+    SpecialistRole,
+    get_role,
+)
 from eis.core.synthesis import (
     DelegationResultSource,
     EvidenceResolver,
@@ -116,6 +123,7 @@ class SpecialistReviewConfig:
     delegations: ReviewDelegationStore
     syntheses: SynthesisStore
     links: TaskLinkStore
+    reviews: ReviewRecordStore
     evidence_for_task: EvidenceFactory
 
 
@@ -190,11 +198,13 @@ async def review_task(
     if any(record.status == "running" for record in existing):
         raise DelegationError("delegation_unverified")
 
+    review_id = f"rev_{uuid.uuid4().hex}"
     completed: list[str] = []
     failed: list[tuple[str, str]] = []
     skipped: list[str] = []
     consumed_tokens = 0
     consumed_seconds = 0
+    stopped = False
     for role in selected_roles:
         role_records = [record for record in existing if record.role_name == role.name]
         if role_records:
@@ -238,6 +248,7 @@ async def review_task(
         except DelegationError as exc:
             failed.append((role.name, exc.code))
             if exc.code == "delegation_unverified":
+                stopped = True
                 break
             continue
         config.links.record_link(
@@ -247,6 +258,15 @@ async def review_task(
         consumed_tokens += role.limits.max_tokens
         consumed_seconds += role.limits.deadline_seconds
 
+    if stopped:
+        decided = set(completed) | {name for name, _ in failed} | set(skipped)
+        skipped.extend(role.name for role in selected_roles if role.name not in decided)
+    decisions = (
+        tuple(ReviewRoleDecision(name, "completed") for name in completed)
+        + tuple(ReviewRoleDecision(name, "failed", code) for name, code in failed)
+        + tuple(ReviewRoleDecision(name, "skipped", "review_budget") for name in skipped)
+    )
+    config.reviews.record_review(parent_task_id, review_id, decisions, actor=actor)
     if not completed:
         return SpecialistReviewOutcome(selected, (), tuple(failed), tuple(skipped), None)
     synthesis = await synthesize_delegations(
