@@ -1,0 +1,512 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Typed verification adapter contracts and normalized findings (ADR-089).
+
+Adapters detect an operator-approved scanner, describe a fixed command, and
+normalize bounded scanner output into findings with stable fingerprints. Raw
+scanner output and detected secret values are never returned or persisted:
+only counts, hashes, rule IDs, severities and evidence references leave an
+adapter. A missing tool is `unavailable`; invalid output is `error`; neither can
+produce a pass. Binary identity is an operator-approved SHA-256 digest checked
+before execution.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+CONTRACT_VERSION = "verification-adapter-v1"
+NORMALIZER_VERSION = "findings-v1"
+MAX_SCANNER_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_FINDINGS = 10_000
+
+ScannerId = Literal["gitleaks"]
+Severity = Literal["critical", "high", "medium", "low", "info"]
+SEVERITIES = frozenset({"critical", "high", "medium", "low", "info"})
+SCANNERS: frozenset[str] = frozenset({"gitleaks"})
+
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_RELATIVE_PATH_RE = re.compile(r"^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,511}$")
+
+
+class VerificationError(RuntimeError):
+    """A content-free adapter or normalization failure."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ScannerDetection:
+    scanner_id: str
+    available: bool
+    executable_sha256: str | None
+    version: str | None
+    reason_code: str | None
+
+
+@dataclass
+class Coverage:
+    scanned_files: int = 0
+    skipped_files: int = 0
+    truncated: bool = False
+    limitations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RawScannerResult:
+    """Bounded, content-free view of one scanner run (never raw output)."""
+
+    scanner_id: str
+    exit_code: int | None
+    stdout_sha256: str
+    stdout_bytes: int
+    stderr_sha256: str
+    stderr_bytes: int
+    timed_out: bool
+    truncated: bool
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class Finding:
+    scanner: str
+    rule_id: str
+    severity: Severity
+    category: str
+    file_path: str
+    line: int
+    title: str
+    fingerprint: str
+    evidence_ref: str
+
+
+def scanner_binary_sha256(path: Path) -> str:
+    """Stream one executable and return its SHA-256 (never the path)."""
+    digest = hashlib.sha256()
+    try:
+        with Path(path).open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+    except OSError:
+        raise VerificationError("scanner_unavailable") from None
+    return digest.hexdigest()
+
+
+def verify_scanner_binary(path: Path, approved_sha256: str) -> str:
+    """Require an operator-approved digest before any scanner execution."""
+    if not isinstance(approved_sha256, str) or not _HASH_RE.fullmatch(approved_sha256):
+        raise VerificationError("scanner_digest_invalid")
+    actual = scanner_binary_sha256(path)
+    if actual != approved_sha256:
+        raise VerificationError("scanner_unapproved")
+    return actual
+
+
+@dataclass
+class VerifiedScanner:
+    """Hold an opened scanner binary so replacement before launch is detected."""
+
+    path: Path
+    approved_sha256: str
+    _handle: object | None = None
+    _identity: tuple[int, int] | None = None
+    _size: int = 0
+    _mtime_ns: int = 0
+    _staged: Path | None = None
+
+    def __enter__(self) -> VerifiedScanner:
+        try:
+            handle = Path(self.path).open("rb")
+        except OSError:
+            raise VerificationError("scanner_unavailable") from None
+        metadata = os.fstat(handle.fileno())
+        digest = hashlib.sha256()
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+        if digest.hexdigest() != self.approved_sha256:
+            handle.close()
+            raise VerificationError("scanner_unapproved")
+        self._handle = handle
+        self._identity = (metadata.st_dev, metadata.st_ino)
+        self._size = metadata.st_size
+        self._mtime_ns = metadata.st_mtime_ns
+        return self
+
+    def stage(self) -> Path:
+        """Copy the verified bytes into a private 0700 directory and re-hash.
+
+        The staged copy, not the original pathname, is what must be launched:
+        after this returns, replacing the original binary cannot change the
+        bytes that will execute. Same-user attackers remain out of scope (they
+        can already control the process); the private directory blocks other
+        users on POSIX and the file is exclusively created.
+        """
+        if self._handle is None:
+            raise VerificationError("scanner_unverified")
+        directory = Path(tempfile.mkdtemp(prefix="eis-scanner-"))
+        try:
+            os.chmod(directory, 0o700)
+            target = directory / (Path(self.path).name or "scanner")
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+            with os.fdopen(descriptor, "wb") as out:
+                self._handle.seek(0)  # type: ignore[attr-defined]
+                while chunk := self._handle.read(1024 * 1024):  # type: ignore[attr-defined]
+                    out.write(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(target, 0o700)
+            if scanner_binary_sha256(target) != self.approved_sha256:
+                raise VerificationError("scanner_changed")
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        self._staged = directory
+        return target
+
+    def verify_staged(self) -> None:
+        """Re-hash the staged copy; any change discards its result."""
+        if self._staged is None:
+            raise VerificationError("scanner_unverified")
+        files = [item for item in self._staged.iterdir() if item.is_file()]
+        if len(files) != 1 or scanner_binary_sha256(files[0]) != self.approved_sha256:
+            raise VerificationError("scanner_changed")
+
+    def assert_unchanged(self) -> None:
+        """Recheck identity immediately before launch (bounded TOCTOU window)."""
+        if self._handle is None or self._identity is None:
+            raise VerificationError("scanner_unverified")
+        opened = os.fstat(self._handle.fileno())  # type: ignore[attr-defined]
+        try:
+            current = os.stat(self.path)
+        except OSError:
+            raise VerificationError("scanner_changed") from None
+        if (
+            (opened.st_dev, opened.st_ino) != self._identity
+            or (current.st_dev, current.st_ino) != self._identity
+            or current.st_size != self._size
+            or current.st_mtime_ns != self._mtime_ns
+        ):
+            raise VerificationError("scanner_changed")
+
+    def __exit__(self, *_args: object) -> None:
+        staged = self._staged
+        self._staged = None
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
+        handle = self._handle
+        self._handle = None
+        if handle is not None:
+            handle.close()  # type: ignore[attr-defined]
+
+
+_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_relative_path(value: object) -> str:
+    """Validate before normalizing: no absolute, drive, UNC or traversal forms."""
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise VerificationError("invalid_output")
+    if any(ord(char) < 0x20 for char in value):
+        raise VerificationError("invalid_output")
+    if "\\" in value:
+        raise VerificationError("invalid_output")
+    if value.startswith("/") or value.startswith("//"):
+        raise VerificationError("invalid_output")
+    if re.match(r"^[A-Za-z]:", value):
+        raise VerificationError("invalid_output")
+    segments = value.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments):
+        raise VerificationError("invalid_output")
+    if len(segments) > 64 or not all(_SEGMENT_RE.fullmatch(part) for part in segments):
+        raise VerificationError("invalid_output")
+    if ".." in value:
+        raise VerificationError("invalid_output")
+    return value
+
+
+_TRUSTED_TITLES: dict[str, str] = {
+    "generic-api-key": "Generic API key",
+    "private-key": "Private key",
+    "aws-access-token": "AWS credential",
+    "github-pat": "GitHub credential",
+    "jwt": "JSON Web Token",
+    "slack-access-token": "Slack credential",
+    "stripe-access-token": "Stripe credential",
+    "password": "Password assignment",
+}
+_TRUSTED_TITLE_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("aws-", "AWS credential"),
+    ("github-", "GitHub credential"),
+    ("gitlab-", "GitLab credential"),
+    ("private-key", "Private key"),
+    ("slack-", "Slack credential"),
+    ("stripe-", "Stripe credential"),
+)
+
+
+def _trusted_title(rule_id: str) -> str:
+    """Titles come from EIS constants only, never from scanner text."""
+    if rule_id in _TRUSTED_TITLES:
+        return _TRUSTED_TITLES[rule_id]
+    for prefix, title in _TRUSTED_TITLE_PREFIXES:
+        if rule_id.startswith(prefix):
+            return title
+    return "Secret detected"
+
+
+def _severity(value: object) -> Severity:
+    if not isinstance(value, str):
+        return "medium"
+    lowered = value.strip().lower()
+    mapping = {
+        "critical": "critical",
+        "high": "high",
+        "error": "high",
+        "medium": "medium",
+        "warning": "medium",
+        "low": "low",
+        "info": "info",
+    }
+    return mapping.get(lowered, "medium")  # type: ignore[return-value]
+
+
+def finding_fingerprint(
+    *, scanner: str, rule_id: str, file_path: str, line: int, title: str
+) -> str:
+    """Stable across runs; deliberately contains no secret or match material."""
+    payload = json.dumps(
+        {
+            "file": file_path,
+            "line": line,
+            "rule": rule_id,
+            "scanner": scanner,
+            "title": title,
+            "version": NORMALIZER_VERSION,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def normalize_gitleaks(
+    payload: bytes | str, *, evidence_prefix: str = "scan"
+) -> tuple[Finding, ...]:
+    """Strictly normalize bounded Gitleaks JSON; secrets are discarded immediately."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_SCANNER_OUTPUT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        data = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise VerificationError("invalid_output") from None
+    if not isinstance(data, list):
+        raise VerificationError("invalid_output")
+    if len(data) > MAX_FINDINGS:
+        raise VerificationError("too_many_findings")
+    findings: dict[str, Finding] = {}
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise VerificationError("invalid_output")
+        rule_id = item.get("RuleID")
+        if not isinstance(rule_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", rule_id):
+            raise VerificationError("invalid_output")
+        file_path = _safe_relative_path(item.get("File"))
+        line = item.get("StartLine", 0)
+        if isinstance(line, bool) or not isinstance(line, int) or not 0 <= line <= 10_000_000:
+            raise VerificationError("invalid_output")
+        # Scanner descriptions, Secret and Match are never read or persisted.
+        title = _trusted_title(rule_id)
+        severity = _severity(item.get("Severity") or item.get("Level"))
+        fingerprint = finding_fingerprint(
+            scanner="gitleaks",
+            rule_id=rule_id,
+            file_path=file_path,
+            line=line,
+            title=title,
+        )
+        if fingerprint in findings:
+            continue
+        findings[fingerprint] = Finding(
+            scanner="gitleaks",
+            rule_id=rule_id,
+            severity=severity,
+            category="secret",
+            file_path=file_path,
+            line=line,
+            title=title,
+            fingerprint=fingerprint,
+            evidence_ref=f"{evidence_prefix}_{index:06d}",
+        )
+    return tuple(findings[key] for key in sorted(findings))
+
+
+RunStatus = Literal["running", "completed", "failed", "unavailable", "verification_unverified"]
+TerminalRunStatus = Literal["completed", "failed", "unavailable", "verification_unverified"]
+
+
+def classify_scanner_exit(exit_code: int | None, *, timed_out: bool, truncated: bool) -> str:
+    """Scanner exit semantics: 0 is a clean run (findings are data), else failure.
+
+    Gitleaks is invoked with `--exit-code 0`, so a nonzero code means the run
+    itself failed, never that findings exist. Findings never make a run failed.
+    """
+    if timed_out:
+        return "timeout"
+    if truncated:
+        return "output_truncated"
+    if exit_code is None:
+        return "execution_error"
+    if exit_code != 0:
+        return "scanner_failed"
+    return "completed"
+
+
+@dataclass(frozen=True)
+class VerificationRunStart:
+    run_id: str
+    project_id: str
+    scanner_id: str
+    scanner_sha256: str
+    profile_id: str
+    principal: str
+    policy_decision_id: str
+    policy_version: str
+    policy_hash: str
+    max_output_bytes: int
+    timeout_seconds: int
+    started_at_ms: int
+
+
+@dataclass(frozen=True)
+class VerificationOutcome:
+    run_id: str
+    status: TerminalRunStatus
+    reason_code: str
+    coverage: Coverage
+    output_sha256: str | None
+    output_bytes: int | None
+    finding_count: int
+    findings: tuple[Finding, ...]
+    ended_at_ms: int
+
+
+@dataclass(frozen=True)
+class VerificationRunRecord:
+    run_id: str
+    project_id: str
+    scanner_id: str
+    scanner_sha256: str
+    profile_id: str
+    principal: str
+    status: RunStatus
+    reason_code: str | None
+    coverage: Coverage | None
+    output_sha256: str | None
+    output_bytes: int | None
+    finding_count: int
+    started_at_ms: int
+    ended_at_ms: int | None
+    duration_ms: int | None
+
+
+class VerificationStore(Protocol):
+    def record_start(
+        self, start: VerificationRunStart, *, actor: str = "system"
+    ) -> VerificationRunRecord: ...
+
+    def record_terminal(
+        self, outcome: VerificationOutcome, *, actor: str = "system"
+    ) -> VerificationRunRecord: ...
+
+    def get_run(self, run_id: str) -> VerificationRunRecord: ...
+
+    def list_runs(
+        self, *, project_id: str | None = None, limit: int = 50
+    ) -> tuple[VerificationRunRecord, ...]: ...
+
+    def list_findings(self, run_id: str, *, limit: int = 100) -> tuple[Finding, ...]: ...
+
+    def recover_unverified(
+        self, run_id: str, *, actor: str = "system", now_ms: int | None = None
+    ) -> VerificationRunRecord: ...
+
+
+class VerificationAdapter(Protocol):
+    scanner_id: str
+
+    def detect(self, executable: Path | None, approved_sha256: str) -> ScannerDetection: ...
+
+    def command(self, project_root: Path) -> tuple[str, ...]: ...
+
+    def normalize(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> tuple[Finding, ...]: ...
+
+
+@dataclass(frozen=True)
+class GitleaksAdapter:
+    """First scanner adapter: fixed argv, operator-approved binary only."""
+
+    scanner_id: str = "gitleaks"
+
+    def detect(self, executable: Path | None, approved_sha256: str) -> ScannerDetection:
+        if executable is None or not Path(executable).is_file():
+            return ScannerDetection(
+                scanner_id=self.scanner_id,
+                available=False,
+                executable_sha256=None,
+                version=None,
+                reason_code="scanner_unavailable",
+            )
+        try:
+            digest = verify_scanner_binary(Path(executable), approved_sha256)
+        except VerificationError as exc:
+            return ScannerDetection(
+                scanner_id=self.scanner_id,
+                available=False,
+                executable_sha256=None,
+                version=None,
+                reason_code=exc.code,
+            )
+        return ScannerDetection(
+            scanner_id=self.scanner_id,
+            available=True,
+            executable_sha256=digest,
+            version=None,
+            reason_code=None,
+        )
+
+    def command(self, project_root: Path) -> tuple[str, ...]:
+        root = str(Path(project_root))
+        return (
+            "gitleaks",
+            "detect",
+            "--no-banner",
+            "--redact",
+            "--exit-code",
+            "0",
+            "--report-format",
+            "json",
+            "--report-path",
+            "-",
+            "--source",
+            root,
+        )
+
+    def normalize(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> tuple[Finding, ...]:
+        return normalize_gitleaks(payload, evidence_prefix=evidence_prefix)

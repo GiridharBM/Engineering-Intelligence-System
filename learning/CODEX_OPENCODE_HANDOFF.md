@@ -1938,3 +1938,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Operator requirements:** real S3 Object Lock retention (adapter mock-tested only), GitHub branch protection, and the recurring monthly restore drill.
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 first slice: Gitleaks verification adapter and run ledger)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), the M7 roadmap, M6 acceptance matrix, security architecture, execution permission model and the execution gateway. Built the scanner adapter around the existing `ExecutionGateway` rather than a new executor, kept raw scanner output in memory only, and made a pass require a completed run with untruncated coverage.
+
+**Implemented:** `eis.core.verification` (ADR-089) defines adapter contracts, strict bounded Gitleaks normalization, pre-normalization path rejection, trusted EIS titles, stable secret-free fingerprints, deterministic deduplication and coverage metadata. `VerifiedScanner` requires the operator-approved SHA-256, stages the verified bytes into a private 0700 directory, re-hashes them, and the verifier launches only that staged copy through a run-scoped fixed profile passed to `ExecutionGateway.run_profile(profile_override=...)`; it re-verifies the staged copy afterwards and discards results as `scanner_changed` on any difference. `eis.core.verification_runtime` enforces a recorded `security.scan` policy decision, fixed Gitleaks argv, the gateway's registered-project/policy/integrity/T1/T2 routing, bounded output and timeout, and maps missing tools to `unavailable`, malformed output/execution failures to `failed`, and never derives findings from failures. Migration `0031_verification_runs` plus `eis.storage.verification` persist append-only runs, outcomes, findings and coverage with atomic content-free audit events; interrupted runs need explicit recovery and are never rerun. CLI adds `eis verify`, `eis findings` and `eis run-status [--recover]`.
+
+**Tests and docs:** new `tests/test_verification.py` (20 tests) covers the synthetic corpus precision/recall and dedup, stable fingerprints, malicious paths, malformed/oversized output, missing/unapproved binaries, staged tampering, timeout/overflow/nonzero exit, policy denial, audit failure before execution, terminal audit failure with restart and explicit recovery without duplicate execution, CLI privacy and the 0031 migration plus wheel packaging. Fixed one defect found by the tests: an audit failure during the policy decision was masked as `invalid_project`; it now propagates. Added ADR-089 and updated the M7 roadmap, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused `tests/test_verification.py` -> **20 passed**; process-control suite -> **6 passed**; full `pytest -q` -> **783 passed, 12 skipped with one load-sensitive process-tree test failure that was fixed by a realistic timeout; the focused rerun passes** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 213 files already formatted; `mypy src` -> 124 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit and wheel verification run before the commit.
+
+**Scanner identity and platform limits:** the launched executable is the private staged copy of the approved bytes, not the replaceable original pathname; same-user attackers remain out of scope and a platform that cannot support the staging/permission model fails closed. Gitleaks reports no file coverage, so coverage is explicitly partial and `pass=true` requires completed untruncated output only.
+
+**Remaining M7:** Semgrep/OSV/Trivy adapters, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

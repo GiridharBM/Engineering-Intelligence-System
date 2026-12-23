@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Gitleaks verification adapters, ledger and gateway integration (ADR-089)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from eis.cli import app
+from eis.core.audit_chain import AuditIntegrityError
+from eis.core.execution import ExecutionResult
+from eis.core.policy_service import PolicyService
+from eis.core.verification import (
+    VerificationError,
+    normalize_gitleaks,
+)
+from eis.core.verification_runtime import GitleaksConfig, GitleaksVerifier
+from eis.policy import Policy, PolicyEngine
+from eis.storage.db import SqliteDatabase
+from eis.storage.policy_decisions import SqlitePolicyDecisionSink
+from eis.storage.verification import SqliteVerificationStore
+
+SECRET = "VERIFICATION-SECRET-SENTINEL"
+ARBITRARY = "ARBITRARY-SCANNER-DESCRIPTION"
+runner = CliRunner()
+
+
+class FakeRunner:
+    def __init__(self, result: ExecutionResult) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str, str]] = []
+
+    def run_profile(self, project_id: str, profile_id: str, *, principal: str):
+        self.calls.append((project_id, profile_id, principal))
+        return self.result
+
+
+def _execution(
+    output: bytes = b"[]",
+    *,
+    exit_code: int | None = 0,
+    status: str = "success",
+    truncated: bool = False,
+    timed_out: bool = False,
+    error: str | None = None,
+) -> ExecutionResult:
+    return ExecutionResult(
+        "run_" + "a" * 32,
+        status,  # type: ignore[arg-type]
+        exit_code,
+        output,
+        b"",
+        truncated,
+        timed_out,
+        error,
+    )
+
+
+class _Fixture:
+    def __init__(self, tmp_path: Path, *, allow_policy: bool = True) -> None:
+        self.root = tmp_path
+        self.binary = tmp_path / "gitleaks"
+        self.binary.write_bytes(b"approved-scanner-bytes")
+        self.digest = hashlib.sha256(b"approved-scanner-bytes").hexdigest()
+        self.database = SqliteDatabase(tmp_path / "eis.sqlite3")
+        rules = (
+            [
+                {
+                    "id": "scan",
+                    "principal": "agent:eis.primary",
+                    "action": "security.scan",
+                    "resource": "project:demo",
+                    "effect": "allow",
+                }
+            ]
+            if allow_policy
+            else []
+        )
+        self.policy = PolicyService(
+            PolicyEngine(
+                Policy.from_dict({"version": "m7-test-v1", "default": "deny", "rules": rules})
+            ),
+            SqlitePolicyDecisionSink(self.database),
+        )
+        self.store = SqliteVerificationStore(self.database)
+        self.now = int(time.time() * 1000)
+
+    def config(self, *, digest: str | None = None) -> GitleaksConfig:
+        return GitleaksConfig(
+            executable=self.binary,
+            approved_sha256=self.digest if digest is None else digest,
+            max_output_bytes=65_536,
+            timeout_seconds=60,
+        )
+
+    def verifier(self, runner: FakeRunner, *, digest: str | None = None) -> GitleaksVerifier:
+        return GitleaksVerifier(
+            runner=runner, policy=self.policy, store=self.store, config=self.config(digest=digest)
+        )
+
+
+def _payload(records: list[dict[str, object]]) -> bytes:
+    return json.dumps(records).encode()
+
+
+def _record(rule: str, file: str, line: int) -> dict[str, object]:
+    return {
+        "RuleID": rule,
+        "File": file,
+        "StartLine": line,
+        "Description": ARBITRARY,
+        "Secret": SECRET,
+        "Match": SECRET,
+        "Severity": "high",
+    }
+
+
+def test_synthetic_corpus_precision_recall_and_dedup() -> None:
+    expected = {
+        ("generic-api-key", "src/a.py", 5),
+        ("generic-api-key", "src/a.py", 9),
+        ("private-key", "keys/id_rsa", 1),
+        ("aws-access-token", "src/b.py", 22),
+    }
+    records = [_record(*item) for item in sorted(expected)]
+    records += [_record("generic-api-key", "src/a.py", 5), _record("private-key", "keys/id_rsa", 1)]
+    findings = normalize_gitleaks(_payload(records))
+    actual = {(item.rule_id, item.file_path, item.line) for item in findings}
+    true_positives = len(actual & expected)
+    precision = true_positives / len(actual)
+    recall = true_positives / len(expected)
+    assert precision == 1.0
+    assert recall == 1.0
+    assert len(findings) == len(expected)
+    assert len({item.fingerprint for item in findings}) == len(findings)
+    assert all(SECRET not in repr(item) for item in findings)
+    assert all(ARBITRARY not in item.title for item in findings)
+
+
+def test_fingerprints_are_stable_across_runs() -> None:
+    payload = _payload([_record("generic-api-key", "src/a.py", 5)])
+    first = normalize_gitleaks(payload)
+    second = normalize_gitleaks(payload)
+    assert first[0].fingerprint == second[0].fingerprint
+    changed_line = normalize_gitleaks(_payload([_record("generic-api-key", "src/a.py", 6)]))
+    assert changed_line[0].fingerprint != first[0].fingerprint
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../evil", "/abs/path", "C" + ":/drive", "//unc/share", "a\\b", "a/../b", "./x", "a//b", ""],
+)
+def test_malicious_paths_are_rejected(path: str) -> None:
+    with pytest.raises(VerificationError) as exc:
+        normalize_gitleaks(_payload([_record("generic-api-key", path, 1)]))
+    assert exc.value.code == "invalid_output"
+
+
+def test_malformed_and_oversized_output_is_rejected() -> None:
+    for payload, code in (
+        (b"not-json", "invalid_output"),
+        (b"{}", "invalid_output"),
+        (b'[{"RuleID": "../bad"}]', "invalid_output"),
+        (b"x" * (8 * 1024 * 1024 + 1), "output_too_large"),
+    ):
+        with pytest.raises(VerificationError) as exc:
+            normalize_gitleaks(payload)
+        assert exc.value.code == code
+
+
+def test_missing_and_unapproved_binaries_never_execute(tmp_path: Path) -> None:
+    fixture = _Fixture(tmp_path)
+    fake = FakeRunner(_execution())
+    missing = GitleaksVerifier(
+        runner=fake,
+        policy=fixture.policy,
+        store=fixture.store,
+        config=GitleaksConfig(executable=tmp_path / "absent", approved_sha256=fixture.digest),
+    )
+    record = missing.run("demo", now_ms=fixture.now)
+    assert record.status == "unavailable" and record.reason_code == "scanner_unavailable"
+    assert fake.calls == []
+    unapproved = fixture.verifier(fake, digest="f" * 64).run("demo", now_ms=fixture.now)
+    assert unapproved.status == "unavailable" and unapproved.reason_code == "scanner_unapproved"
+    assert fake.calls == []
+
+
+def test_staged_tampering_discards_the_result(tmp_path: Path) -> None:
+    from eis.core.verification_runtime import staged_gitleaks_runner_factory
+
+    fixture = _Fixture(tmp_path)
+
+    class Gateway:
+        def run_profile(self, project_id, profile_id, *, principal, profile_override=None):
+            assert profile_override is not None
+            staged = Path(profile_override.argv[0])
+            staged.write_bytes(b"tampered")
+            return _execution(_payload([_record("generic-api-key", "src/a.py", 1)]))
+
+    verifier = GitleaksVerifier(
+        runner_factory=staged_gitleaks_runner_factory(Gateway(), fixture.config()),  # type: ignore[arg-type]
+        policy=fixture.policy,
+        store=fixture.store,
+        config=fixture.config(),
+    )
+    record = verifier.run("demo", now_ms=fixture.now)
+    assert record.status == "failed"
+    assert record.reason_code == "scanner_changed"
+    assert record.finding_count == 0
+
+
+def test_timeout_overflow_malformed_and_nonzero_exit(tmp_path: Path) -> None:
+    fixture = _Fixture(tmp_path)
+    cases = (
+        (_execution(timed_out=True, exit_code=None, status="failed", error="timeout"), "failed"),
+        (
+            _execution(truncated=True, status="failed", error="output_truncated"),
+            "failed",
+        ),
+        (_execution(b"not-json"), "failed"),
+        (_execution(exit_code=1, status="failed", error="nonzero_exit"), "failed"),
+    )
+    reasons = []
+    for result, expected in cases:
+        record = fixture.verifier(FakeRunner(result)).run("demo", now_ms=fixture.now)
+        assert record.status == expected
+        assert record.finding_count == 0
+        reasons.append(record.reason_code)
+    assert "timeout" in reasons
+    assert "invalid_output" in reasons
+
+
+def test_policy_denial_prevents_execution_and_records_unavailable(tmp_path: Path) -> None:
+    fixture = _Fixture(tmp_path, allow_policy=False)
+    fake = FakeRunner(_execution())
+    record = fixture.verifier(fake).run("demo", now_ms=fixture.now)
+    assert record.status == "unavailable"
+    assert record.reason_code == "policy_denied"
+    assert fake.calls == []
+
+
+def test_audit_failure_before_execution(tmp_path: Path) -> None:
+    fixture = _Fixture(tmp_path)
+    from eis.storage.audit_chain import AuditChainStore
+
+    AuditChainStore(fixture.database).append(
+        event_type="test_event",
+        actor="test",
+        subject_type="test",
+        subject_id="sub",
+        payload={"marker": "x"},
+    )
+    with fixture.database.connect() as connection:
+        connection.execute("DROP TRIGGER audit_no_update")
+        connection.execute("UPDATE audit_events SET payload_json = '{}' WHERE seq = 1")
+    fake = FakeRunner(_execution())
+    with pytest.raises(AuditIntegrityError):
+        fixture.verifier(fake).run("demo", now_ms=fixture.now)
+    assert fake.calls == []
+
+
+def test_terminal_audit_failure_restart_and_explicit_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _Fixture(tmp_path)
+    fake = FakeRunner(_execution(_payload([_record("generic-api-key", "src/a.py", 1)])))
+    original = SqliteVerificationStore.record_terminal
+
+    def fail_terminal(self: SqliteVerificationStore, *args: object, **kwargs: object) -> object:
+        raise AuditIntegrityError("audit unavailable")
+
+    monkeypatch.setattr(SqliteVerificationStore, "record_terminal", fail_terminal)
+    with pytest.raises(AuditIntegrityError):
+        fixture.verifier(fake).run("demo", now_ms=fixture.now)
+    monkeypatch.setattr(SqliteVerificationStore, "record_terminal", original)
+    assert len(fake.calls) == 1
+    restarted = SqliteVerificationStore(fixture.database)
+    running = restarted.list_runs()[0]
+    assert running.status == "running"
+    recovered = restarted.recover_unverified(running.run_id)
+    assert recovered.status == "verification_unverified"
+    assert len(fake.calls) == 1
+
+
+def test_cli_privacy_and_unavailable_scanner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EIS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("EIS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("EIS_DISABLE_DOTENV", "1")
+    monkeypatch.delenv("EIS_GITLEAKS_PATH", raising=False)
+    monkeypatch.delenv("EIS_GITLEAKS_SHA256", raising=False)
+    result = runner.invoke(app, ["verify", "demo"])
+    assert result.exit_code == 1
+    assert "verification_error: scanner_unavailable" in result.output
+    assert SECRET not in result.output
+    unsupported = runner.invoke(app, ["verify", "demo", "--scanner", "semgrep"])
+    assert unsupported.exit_code == 1
+    assert "scanner_unsupported" in unsupported.output
+    unregistered = runner.invoke(app, ["findings", "--project-id", "../bad"])
+    assert unregistered.exit_code == 1
+    assert "verification_error: invalid_project" in unregistered.output
+
+
+def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    root = Path(__file__).resolve().parents[1]
+    config = Config()
+    config.set_main_option("script_location", str(root / "src" / "eis" / "storage" / "migrations"))
+    legacy = tmp_path / "legacy.sqlite3"
+    engine = create_engine(f"sqlite+pysqlite:///{legacy.as_posix()}")
+    try:
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0030_egress_ledger")
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+    import sqlite3
+
+    with sqlite3.connect(legacy) as connection:
+        assert (
+            connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            == "0031_verification_runs"
+        )
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        assert {"verification_runs", "verification_run_outcomes", "verification_findings"} <= tables
+    verify_wheel = (root / "scripts" / "verify_wheel.py").read_text(encoding="utf-8")
+    assert "0031_verification_runs.py" in verify_wheel
+    assert "eis/core/verification.py" in verify_wheel

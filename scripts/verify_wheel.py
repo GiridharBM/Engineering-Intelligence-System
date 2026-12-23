@@ -53,6 +53,8 @@ REQUIRED = (
     "eis/storage/migrations/versions/0028_task_specialist_links.py",
     "eis/storage/migrations/versions/0029_specialist_review_records.py",
     "eis/storage/migrations/versions/0030_egress_ledger.py",
+    "eis/storage/migrations/versions/0031_verification_runs.py",
+    "eis/core/verification.py",
     "eis/core/egress.py",
     "eis/storage/egress_ledger.py",
     "eis/core/synthesis.py",

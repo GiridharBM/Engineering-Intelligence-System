@@ -239,6 +239,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Acceptance.** On a seeded fixture, the report finds the planted issues, states coverage and untested areas, and never claims a pass without a run record.
 
+**First slice implemented (2026-12-23).** Gitleaks verification adapter and run ledger (ADR-089): typed adapter contracts, strict bounded Gitleaks normalization with trusted titles, stable secret-free fingerprints and deterministic deduplication, pre-normalization path rejection, operator-approved scanner digest with a private staged copy of the verified bytes as the only launched executable, fixed argv through the existing `ExecutionGateway` (registered projects, policy, integrity, T1 hardening, T2-for-untrusted), append-only run/outcome/finding ledger (migration `0031`) with atomic content-free audit, explicit unverified recovery that never reruns a scanner, and `eis verify|findings|run-status` CLI where `pass=true` requires completed untruncated coverage. Additional scanners and readiness reports remain later slices; M7 remains in progress.
+
 ---
 
 ## M8 — Controlled Skill Evolution
