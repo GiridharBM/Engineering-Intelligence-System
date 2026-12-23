@@ -187,9 +187,11 @@ from eis.core.verification import (
 from eis.core.verification_runtime import (
     GatewayProfileRunner,
     GitleaksConfig,
+    NodeTestConfig,
     PytestConfig,
     PytestVerifier,
     ScannerVerifier,
+    node_test_profile,
     osv_normalizer,
     pytest_profile,
     semgrep_normalizer,
@@ -3273,7 +3275,7 @@ def verify(
     timeout_seconds: int = typer.Option(300, min=1, max=3600),
 ) -> None:
     """Run one fixed, digest-verified scanner for a registered project only."""
-    if scanner not in {"gitleaks", "semgrep"}:
+    if scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest", "node"}:
         typer.echo("verification_error: scanner_unsupported", err=True)
         raise typer.Exit(1)
     rules_path: str | None = None
@@ -3307,6 +3309,12 @@ def verify(
     elif scanner == "pytest":
         executable = os.environ.get("EIS_PYTEST_PYTHON")
         approved = os.environ.get("EIS_PYTEST_PYTHON_SHA256")
+        if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    elif scanner == "node":
+        executable = os.environ.get("EIS_NODE_PATH")
+        approved = os.environ.get("EIS_NODE_SHA256")
         if not executable or not approved:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
@@ -3403,6 +3411,30 @@ def verify(
                 ),
             )
             record = pytest_verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "node":
+            assert executable is not None and approved is not None
+            node_verifier = PytestVerifier(
+                runner_factory=lambda exe, report_path: GatewayProfileRunner(
+                    gateway,
+                    node_test_profile(
+                        NodeTestConfig(
+                            executable=exe,
+                            approved_sha256=approved,
+                            timeout_seconds=timeout_seconds,
+                        ),
+                        report_path,
+                    ),
+                ),
+                policy=policy,
+                store=store,
+                config=PytestConfig(
+                    executable=Path(executable),
+                    approved_sha256=approved,
+                    timeout_seconds=timeout_seconds,
+                ),
+                runner_kind="node-test",
+            )
+            record = node_verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3418,7 +3450,7 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
-    if scanner == "pytest":
+    if scanner in {"pytest", "node"}:
         tests = store.get_test_results(record.run_id)
         if tests is not None:
             typer.echo(
