@@ -699,7 +699,7 @@ def test_restart_append_only_and_migration_upgrade(tmp_path: Path) -> None:
         engine.dispose()
     with migrated.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0031_verification_runs"
+            "0032_semgrep_scanner"
         )
         assert connection.execute("SELECT COUNT(*) FROM skill_evaluations").fetchone()[0] == 0
         tables = {

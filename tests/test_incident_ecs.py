@@ -322,7 +322,7 @@ def test_migration_upgrade_from_0015_preserves_incidents(tmp_path: Path) -> None
         engine.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0031_verification_runs"
+            "0032_semgrep_scanner"
         )
         assert connection.execute("SELECT COUNT(*) FROM incident_scores").fetchone()[0] == 0
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == "demo"

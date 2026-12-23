@@ -100,6 +100,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-087 | Consistent private-by-default approval review summaries with pre-decision material validation | Accepted |
 | ADR-088 | Incident-response runbook and bounded isolated restore drills | Accepted |
 | ADR-089 | Gitleaks verification adapter: digest-pinned staged execution, normalized findings and append-only run ledger | Accepted |
+| ADR-090 | Semgrep adapter: pinned binary and rules, offline fixed argv, shared ledger and normalization | Accepted |
 
 ---
 
@@ -1381,6 +1382,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **CLI.** `eis verify <project_id>` requires the approved scanner configuration; `eis findings` and `eis run-status [--recover]` are safe read-only views. `pass=true` requires a completed run with untruncated coverage; findings never imply failure and failure never implies a pass. Gitleaks reports no file coverage, so coverage is explicitly marked partial.
 
 **Consequences.** One scanner is fully integrated with evidence and a ledger; Semgrep/OSV/Trivy, test runners and readiness reports remain later M7 slices. M7 is not complete.
+
+---
+
+## ADR-090 — Semgrep adapter with pinned binary and rules
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** After Gitleaks (ADR-089), M7 adds Semgrep while reusing the scanner framework, the append-only ledger and the execution gateway. Migration `0031` must never be edited.
+
+**Decision.**
+- **Ledger migration `0032`.** SQLite cannot widen a CHECK constraint in place, so the three append-only verification tables are rebuilt with the scanner allowlist `('gitleaks', 'semgrep')`, copying rows verbatim and recreating indexes and triggers. `0031` is untouched.
+- **Pinned binary and rules.** Both the Semgrep executable and the local rules path are pinned by operator-approved SHA-256. The binary is verified and privately staged as in ADR-089. The rules are verified, staged into a private directory, and the fixed profile points at the staged copy; staged bytes are re-verified and removed afterwards. A missing, changed or symlinked rules path fails closed.
+- **Offline fixed argv.** `semgrep scan --json --quiet --metrics=off --disable-version-check --config <staged rules> --max-target-bytes 1048576 .` - telemetry, version checks, autofix and any caller-supplied config or arguments are disabled. Timeouts and output caps come from the gateway profile; registered projects, policy, integrity, T1 hardening and T2-for-untrusted routing are unchanged.
+- **Strict normalization.** Paths are rejected before normalization (absolute, drive, UNC, backslash, traversal, empty/dot segments). Scanner messages, snippets (`lines`) and arbitrary metadata are discarded; titles come from EIS constants. Findings use the shared stable fingerprints and deterministic deduplication. JSON size, result count, line values and coverage counts are bounded.
+- **Honest outcomes.** Semgrep `errors` make the run `failed scanner_errors` (never a pass); skipped files, missing path data and truncated results are persisted as coverage limitations. The shared ledger records start and terminal rows with atomic content-free audit, and interrupted runs require explicit recovery without rerunning the scan.
+- **CLI.** `eis verify --scanner semgrep` uses the existing conventions and requires `EIS_SEMGREP_PATH`, `EIS_SEMGREP_SHA256`, `EIS_SEMGREP_RULES` and `EIS_SEMGREP_RULES_SHA256`.
+
+**Consequences.** Two scanners now share one verification framework and ledger. OSV-Scanner, Trivy, test runners and readiness reports remain later M7 slices.
 
 ---
 
