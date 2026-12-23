@@ -26,6 +26,7 @@ from eis.core.policy_service import PolicyService
 from eis.core.verification import (
     Coverage,
     GitleaksAdapter,
+    NormalizedScan,
     VerificationError,
     VerificationOutcome,
     VerificationRunRecord,
@@ -33,6 +34,7 @@ from eis.core.verification import (
     VerificationStore,
     VerifiedScanner,
     classify_scanner_exit,
+    normalize_semgrep,
     verify_scanner_binary,
 )
 from eis.policy import (
@@ -44,6 +46,7 @@ from eis.policy import (
 )
 
 GITLEAKS_PROFILE_ID = "gitleaks"
+SEMGREP_PROFILE_ID = "semgrep"
 GITLEAKS_ENV_ALLOWLIST = frozenset({"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
 
 
@@ -135,8 +138,59 @@ def gitleaks_profile(config: GitleaksConfig) -> CommandProfile:
     )
 
 
-class GitleaksVerifier:
-    """One bounded Gitleaks run with an audited ledger lifecycle."""
+def semgrep_profile(config: GitleaksConfig, rules_path: Path) -> CommandProfile:
+    """Fixed offline Semgrep argv with explicitly approved local rules."""
+    if not isinstance(config, GitleaksConfig) or not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    rules = Path(rules_path)
+    if not rules.is_absolute() or not rules.exists() or rules.is_symlink():
+        raise VerificationError("rules_unapproved")
+    return CommandProfile(
+        profile_id=SEMGREP_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "scan",
+            "--json",
+            "--quiet",
+            "--metrics=off",
+            "--disable-version-check",
+            "--config",
+            str(rules),
+            "--max-target-bytes",
+            "1048576",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
+def semgrep_normalizer(payload: bytes) -> NormalizedScan:
+    return normalize_semgrep(payload)
+
+
+def staged_semgrep_runner_factory(
+    gateway: ProfileOverrideRunner, config: GitleaksConfig, staged_rules: Path
+) -> Callable[[Path], ProfileRunner]:
+    """Bind each run to the staged verified binary and staged approved rules."""
+
+    def factory(staged: Path) -> ProfileRunner:
+        staged_config = GitleaksConfig(
+            executable=staged,
+            approved_sha256=config.approved_sha256,
+            max_output_bytes=config.max_output_bytes,
+            timeout_seconds=config.timeout_seconds,
+        )
+        return GatewayProfileRunner(gateway, semgrep_profile(staged_config, staged_rules))
+
+    return factory
+
+
+class ScannerVerifier:
+    """One bounded scanner run with an audited ledger lifecycle."""
 
     def __init__(
         self,
@@ -146,11 +200,19 @@ class GitleaksVerifier:
         policy: PolicyService,
         store: VerificationStore,
         config: GitleaksConfig,
+        normalizer: Callable[[bytes], NormalizedScan] | None = None,
+        scanner_id: str = "gitleaks",
+        profile_id: str = GITLEAKS_PROFILE_ID,
     ) -> None:
         if (runner is None) == (runner_factory is None):
             raise VerificationError("invalid_config")
+        if scanner_id not in {"gitleaks", "semgrep"}:
+            raise VerificationError("invalid_config")
         self._runner = runner
         self._runner_factory = runner_factory
+        self._scanner_id = scanner_id
+        self._profile_id = profile_id
+        self._normalizer = normalizer or (lambda payload: GitleaksAdapter().normalize_scan(payload))
         self._policy = policy
         self._store = store
         self._config = config
@@ -198,9 +260,9 @@ class GitleaksVerifier:
             VerificationRunStart(
                 run_id=run_id,
                 project_id=project_id,
-                scanner_id="gitleaks",
+                scanner_id=self._scanner_id,
                 scanner_sha256=digest or self._config.approved_sha256,
-                profile_id=GITLEAKS_PROFILE_ID,
+                profile_id=self._profile_id,
                 principal=principal,
                 policy_decision_id=decision.decision_id,
                 policy_version=decision.policy_version,
@@ -285,7 +347,21 @@ class GitleaksVerifier:
             return self._store.record_terminal(terminal, actor=actor)
 
         try:
-            findings = GitleaksAdapter().normalize(raw, evidence_prefix=run_id)
+            scan = self._normalizer(raw)
+            if scan.scanner_errors:
+                raise VerificationError("scanner_errors")
+            coverage = Coverage(
+                scanned_files=scan.coverage.scanned_files,
+                skipped_files=scan.coverage.skipped_files,
+                truncated=scan.coverage.truncated or result.truncated,
+                limitations=tuple(
+                    dict.fromkeys(
+                        scan.coverage.limitations
+                        + (("scanner_output_truncated",) if result.truncated else ())
+                    )
+                ),
+            )
+            findings = scan.findings
         except VerificationError as exc:
             terminal = _outcome(
                 run_id,
@@ -304,13 +380,16 @@ class GitleaksVerifier:
                 run_id,
                 status="completed",
                 reason="completed",
-                coverage=Coverage(truncated=result.truncated, limitations=tuple(limitations)),
+                coverage=coverage,
                 output=(output_sha256, output_bytes),
                 findings=findings,
                 ended=now + 2,
             ),
             actor=actor,
         )
+
+
+GitleaksVerifier = ScannerVerifier
 
 
 def _outcome(

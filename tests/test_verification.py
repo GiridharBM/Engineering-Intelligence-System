@@ -64,6 +64,7 @@ def _execution(
 
 class _Fixture:
     def __init__(self, tmp_path: Path, *, allow_policy: bool = True) -> None:
+        tmp_path.mkdir(parents=True, exist_ok=True)
         self.root = tmp_path
         self.binary = tmp_path / "gitleaks"
         self.binary.write_bytes(b"approved-scanner-bytes")
@@ -300,9 +301,12 @@ def test_cli_privacy_and_unavailable_scanner(
     assert result.exit_code == 1
     assert "verification_error: scanner_unavailable" in result.output
     assert SECRET not in result.output
-    unsupported = runner.invoke(app, ["verify", "demo", "--scanner", "semgrep"])
+    unsupported = runner.invoke(app, ["verify", "demo", "--scanner", "trivy"])
     assert unsupported.exit_code == 1
     assert "scanner_unsupported" in unsupported.output
+    semgrep = runner.invoke(app, ["verify", "demo", "--scanner", "semgrep"])
+    assert semgrep.exit_code == 1
+    assert "verification_error: scanner_unavailable" in semgrep.output
     unregistered = runner.invoke(app, ["findings", "--project-id", "../bad"])
     assert unregistered.exit_code == 1
     assert "verification_error: invalid_project" in unregistered.output
@@ -332,7 +336,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0031_verification_runs"
+            == "0032_semgrep_scanner"
         )
         tables = {
             row[0]
@@ -342,3 +346,101 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     verify_wheel = (root / "scripts" / "verify_wheel.py").read_text(encoding="utf-8")
     assert "0031_verification_runs.py" in verify_wheel
     assert "eis/core/verification.py" in verify_wheel
+
+
+def _semgrep_payload(
+    *,
+    results: list[dict[str, object]] | None = None,
+    errors: list[object] | None = None,
+    skipped: list[str] | None = None,
+) -> bytes:
+    return json.dumps(
+        {
+            "results": results
+            if results is not None
+            else [
+                {
+                    "check_id": "python.lang.security.eval",
+                    "path": "src/a.py",
+                    "start": {"line": 2},
+                    "extra": {
+                        "message": ARBITRARY,
+                        "severity": "ERROR",
+                        "lines": SECRET,
+                    },
+                }
+            ],
+            "errors": errors or [],
+            "paths": {"scanned": ["src/a.py"], "skipped": skipped or []},
+        }
+    ).encode()
+
+
+def test_semgrep_runtime_reuses_ledger_and_trusted_metadata(tmp_path: Path) -> None:
+    from eis.core.verification_runtime import semgrep_normalizer
+
+    fixture = _Fixture(tmp_path)
+    fake = FakeRunner(_execution(_semgrep_payload()))
+    verifier = GitleaksVerifier(
+        runner=fake,
+        policy=fixture.policy,
+        store=fixture.store,
+        config=fixture.config(),
+        normalizer=semgrep_normalizer,
+    )
+    record = verifier.run("demo", now_ms=fixture.now)
+    assert record.status == "completed" and record.finding_count == 1
+    finding = fixture.store.list_findings(record.run_id)[0]
+    assert finding.scanner == "semgrep"
+    assert finding.title == "Python rule finding"
+    assert ARBITRARY not in repr(finding) and SECRET not in repr(finding)
+
+
+def test_semgrep_errors_and_coverage_gaps_cannot_pass(tmp_path: Path) -> None:
+    from eis.core.verification_runtime import semgrep_normalizer
+
+    fixture = _Fixture(tmp_path)
+    fake = FakeRunner(_execution(_semgrep_payload(errors=[{"message": SECRET}])))
+    record = GitleaksVerifier(
+        runner=fake,
+        policy=fixture.policy,
+        store=fixture.store,
+        config=fixture.config(),
+        normalizer=semgrep_normalizer,
+    ).run("demo", now_ms=fixture.now)
+    assert record.status == "failed"
+    assert record.reason_code == "scanner_errors"
+    assert record.finding_count == 0
+
+    fixture2 = _Fixture(tmp_path / "skipped")
+    fixture2.root.mkdir(parents=True, exist_ok=True)
+    fake2 = FakeRunner(_execution(_semgrep_payload(skipped=["vendor/x.py"])))
+    record2 = GitleaksVerifier(
+        runner=fake2,
+        policy=fixture2.policy,
+        store=fixture2.store,
+        config=fixture2.config(),
+        normalizer=semgrep_normalizer,
+    ).run("demo", now_ms=fixture2.now)
+    assert record2.status == "completed"
+    assert record2.coverage is not None
+    assert "semgrep_skipped_files" in record2.coverage.limitations
+
+
+def test_semgrep_profile_is_fixed_offline_and_rules_are_approved(tmp_path: Path) -> None:
+    from eis.core.verification import SemgrepAdapter, VerificationError
+    from eis.core.verification_runtime import semgrep_profile
+
+    fixture = _Fixture(tmp_path)
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "rules.yml").write_text("rules: []\n", encoding="utf-8")
+    profile = semgrep_profile(fixture.config(), rules)
+    assert profile.profile_id == "semgrep"
+    for required in ("--json", "--quiet", "--metrics=off", "--disable-version-check"):
+        assert required in profile.argv
+    assert profile.argv[-1] == "."
+    assert str(rules) in profile.argv
+    with pytest.raises(VerificationError) as exc:
+        SemgrepAdapter(rules_path=tmp_path / "missing")
+    assert exc.value.code == "rules_unapproved"

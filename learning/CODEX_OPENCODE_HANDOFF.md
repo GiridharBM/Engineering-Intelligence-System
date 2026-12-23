@@ -1959,3 +1959,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** Semgrep/OSV/Trivy adapters, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 second slice: Semgrep adapter)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-089, `verification.py`, `verification_runtime.py`, `ExecutionGateway`, migration `0031` and the M7 roadmap. Reused the existing framework and ledger, never edited `0031`, and kept pass semantics strict (Semgrep errors or incomplete coverage can never pass).
+
+**Implemented:** migration `0032_semgrep_scanner` (ADR-090) rebuilds the three append-only verification tables with the scanner allowlist widened to `gitleaks`/`semgrep`, copying rows verbatim and recreating indexes/triggers. `normalize_semgrep` strictly bounds JSON size, result counts, line values and coverage counts; rejects unsafe paths before normalization; discards messages, snippets and arbitrary metadata; uses trusted EIS titles; and reuses stable fingerprints and deterministic deduplication. `SemgrepAdapter` requires an approved absolute local rules path (symlink rejected) and a digest-pinned binary. The shared `ScannerVerifier` (Gitleaks alias preserved) now takes a normalizer, scanner/profile IDs and merges Semgrep coverage into the ledger outcome; scanner errors map to `failed scanner_errors`, skipped files and truncation become coverage limitations. `eis verify --scanner semgrep` stages both the binary and the approved rules by digest and executes only the private staged copies through `ExecutionGateway` with fixed offline argv (`--metrics=off`, `--disable-version-check`, no autofix/downloads), preserving policy, integrity, timeout, output bounds and T2-for-untrusted.
+
+**Tests and docs:** `tests/test_verification.py` grew to 23 tests, adding Semgrep runtime normalization through the ledger, scanner-error/coverage-gap failure semantics, and the fixed offline profile plus unapproved-rules rejection; Gitleaks regressions remain green. Added ADR-090 and updated the roadmap, security architecture, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused `tests/test_verification.py` -> **23 passed**; full `pytest -q` -> **787 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 214 files already formatted; `mypy src` -> 125 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass.
+
+**Remaining M7:** OSV-Scanner/Trivy adapters, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

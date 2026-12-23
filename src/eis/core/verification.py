@@ -444,6 +444,122 @@ class VerificationStore(Protocol):
     ) -> VerificationRunRecord: ...
 
 
+@dataclass(frozen=True)
+class NormalizedScan:
+    findings: tuple[Finding, ...]
+    coverage: Coverage
+    scanner_errors: int
+
+
+_SEMGREP_TITLES: dict[str, str] = {
+    "python": "Python rule finding",
+    "javascript": "JavaScript rule finding",
+    "typescript": "TypeScript rule finding",
+    "java": "Java rule finding",
+    "go": "Go rule finding",
+    "generic": "Generic rule finding",
+    "secrets": "Potential secret exposure",
+    "dockerfile": "Container configuration finding",
+}
+
+
+def _trusted_semgrep_title(rule_id: str) -> str:
+    namespace = rule_id.split(".")[0].lower()
+    return _SEMGREP_TITLES.get(namespace, "Static analysis finding")
+
+
+def _bounded_count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1_000_000:
+        raise VerificationError("invalid_output")
+    return value
+
+
+def normalize_semgrep(payload: bytes | str, *, evidence_prefix: str = "scan") -> NormalizedScan:
+    """Strictly normalize bounded Semgrep JSON; messages and snippets discarded."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_SCANNER_OUTPUT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        data = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise VerificationError("invalid_output") from None
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise VerificationError("invalid_output")
+    results = data["results"]
+    if len(results) > MAX_FINDINGS:
+        raise VerificationError("too_many_findings")
+    raw_errors = data.get("errors", [])
+    if not isinstance(raw_errors, list) or len(raw_errors) > MAX_FINDINGS:
+        raise VerificationError("invalid_output")
+    scanner_errors = len(raw_errors)
+
+    scanned = skipped = 0
+    limitations: list[str] = []
+    paths = data.get("paths")
+    if isinstance(paths, dict):
+        if isinstance(paths.get("scanned"), list):
+            scanned = min(len(paths["scanned"]), 1_000_000)
+        if isinstance(paths.get("skipped"), list):
+            skipped = min(len(paths["skipped"]), 1_000_000)
+            if skipped:
+                limitations.append("semgrep_skipped_files")
+    else:
+        limitations.append("semgrep_paths_missing")
+    if scanner_errors:
+        limitations.append("semgrep_errors")
+    truncated = len(results) >= MAX_FINDINGS
+    if truncated:
+        limitations.append("semgrep_results_truncated")
+
+    findings: dict[str, Finding] = {}
+    for index, item in enumerate(results):
+        if not isinstance(item, dict):
+            raise VerificationError("invalid_output")
+        rule_id = item.get("check_id")
+        if not isinstance(rule_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", rule_id):
+            raise VerificationError("invalid_output")
+        file_path = _safe_relative_path(item.get("path"))
+        start = item.get("start")
+        if not isinstance(start, dict):
+            raise VerificationError("invalid_output")
+        line = _bounded_count(start.get("line"))
+        extra = item.get("extra")
+        severity = _severity(extra.get("severity") if isinstance(extra, dict) else None)
+        title = _trusted_semgrep_title(rule_id)
+        fingerprint = finding_fingerprint(
+            scanner="semgrep",
+            rule_id=rule_id,
+            file_path=file_path,
+            line=line,
+            title=title,
+        )
+        if fingerprint in findings:
+            continue
+        findings[fingerprint] = Finding(
+            scanner="semgrep",
+            rule_id=rule_id,
+            severity=severity,
+            category="static_analysis",
+            file_path=file_path,
+            line=line,
+            title=title,
+            fingerprint=fingerprint,
+            evidence_ref=f"{evidence_prefix}_{index:06d}",
+        )
+    return NormalizedScan(
+        findings=tuple(findings[key] for key in sorted(findings)),
+        coverage=Coverage(
+            scanned_files=scanned,
+            skipped_files=skipped,
+            truncated=truncated,
+            limitations=tuple(limitations),
+        ),
+        scanner_errors=scanner_errors,
+    )
+
+
 class VerificationAdapter(Protocol):
     scanner_id: str
 
@@ -510,3 +626,62 @@ class GitleaksAdapter:
         self, payload: bytes | str, *, evidence_prefix: str = "scan"
     ) -> tuple[Finding, ...]:
         return normalize_gitleaks(payload, evidence_prefix=evidence_prefix)
+
+    def normalize_scan(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> NormalizedScan:
+        return NormalizedScan(
+            findings=normalize_gitleaks(payload, evidence_prefix=evidence_prefix),
+            coverage=Coverage(limitations=("gitleaks_reports_no_file_coverage",)),
+            scanner_errors=0,
+        )
+
+
+@dataclass(frozen=True)
+class SemgrepAdapter:
+    """Second scanner adapter: fixed offline argv and explicitly approved rules."""
+
+    rules_path: Path
+    scanner_id: str = "semgrep"
+
+    def __post_init__(self) -> None:
+        rules = Path(self.rules_path)
+        if not rules.is_absolute() or not rules.exists():
+            raise VerificationError("rules_unapproved")
+        if rules.is_symlink():
+            raise VerificationError("rules_unapproved")
+
+    def detect(self, executable: Path | None, approved_sha256: str) -> ScannerDetection:
+        if executable is None or not Path(executable).is_file():
+            return ScannerDetection("semgrep", False, None, None, "scanner_unavailable")
+        try:
+            digest = verify_scanner_binary(Path(executable), approved_sha256)
+        except VerificationError as exc:
+            return ScannerDetection("semgrep", False, None, None, exc.code)
+        return ScannerDetection("semgrep", True, digest, None, None)
+
+    def command(self, project_root: Path) -> tuple[str, ...]:
+        # Offline, fixed arguments: no telemetry, version check, autofix or
+        # caller-supplied config. Rules are an operator-approved local path.
+        return (
+            "semgrep",
+            "scan",
+            "--json",
+            "--quiet",
+            "--metrics=off",
+            "--disable-version-check",
+            "--no-git-ignore",
+            "--config",
+            str(self.rules_path),
+            str(Path(project_root)),
+        )
+
+    def normalize(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> tuple[Finding, ...]:
+        return normalize_semgrep(payload, evidence_prefix=evidence_prefix).findings
+
+    def normalize_scan(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> NormalizedScan:
+        return normalize_semgrep(payload, evidence_prefix=evidence_prefix)

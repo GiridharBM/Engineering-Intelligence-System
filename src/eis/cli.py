@@ -178,11 +178,17 @@ from eis.core.synthesis import (
 )
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.core.timeline import TimelineEntry, TimelineError, build_timeline
-from eis.core.verification import VerificationError, VerificationRunRecord
+from eis.core.verification import (
+    VerificationError,
+    VerificationRunRecord,
+    VerifiedScanner,
+)
 from eis.core.verification_runtime import (
     GitleaksConfig,
-    GitleaksVerifier,
+    ScannerVerifier,
+    semgrep_normalizer,
     staged_gitleaks_runner_factory,
+    staged_semgrep_runner_factory,
 )
 from eis.policy import (
     PolicyEngine,
@@ -3258,14 +3264,25 @@ def verify(
     timeout_seconds: int = typer.Option(300, min=1, max=3600),
 ) -> None:
     """Run one fixed, digest-verified scanner for a registered project only."""
-    if scanner != "gitleaks":
+    if scanner not in {"gitleaks", "semgrep"}:
         typer.echo("verification_error: scanner_unsupported", err=True)
         raise typer.Exit(1)
-    executable = os.environ.get("EIS_GITLEAKS_PATH")
-    approved = os.environ.get("EIS_GITLEAKS_SHA256")
-    if not executable or not approved:
-        typer.echo("verification_error: scanner_unavailable", err=True)
-        raise typer.Exit(1)
+    rules_path: str | None = None
+    rules_digest: str | None = None
+    if scanner == "semgrep":
+        executable = os.environ.get("EIS_SEMGREP_PATH")
+        approved = os.environ.get("EIS_SEMGREP_SHA256")
+        rules_path = os.environ.get("EIS_SEMGREP_RULES")
+        rules_digest = os.environ.get("EIS_SEMGREP_RULES_SHA256")
+        if not executable or not approved or not rules_path or not rules_digest:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    else:
+        executable = os.environ.get("EIS_GITLEAKS_PATH")
+        approved = os.environ.get("EIS_GITLEAKS_SHA256")
+        if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
     settings = load_settings(require_provider=False)
     database = default_database(settings)
     roots = {
@@ -3288,14 +3305,30 @@ def verify(
         approved_sha256=approved,
         timeout_seconds=timeout_seconds,
     )
-    verifier = GitleaksVerifier(
-        runner_factory=staged_gitleaks_runner_factory(gateway, config),
-        policy=policy,
-        store=SqliteVerificationStore(database),
-        config=config,
-    )
+    store = SqliteVerificationStore(database)
     try:
-        record = verifier.run(project_id, principal=principal, actor="cli")
+        if scanner == "semgrep":
+            assert rules_path is not None and rules_digest is not None
+            with VerifiedScanner(Path(rules_path), rules_digest) as verified_rules:
+                staged_rules = verified_rules.stage()
+                verifier = ScannerVerifier(
+                    runner_factory=staged_semgrep_runner_factory(gateway, config, staged_rules),
+                    policy=policy,
+                    store=store,
+                    config=config,
+                    normalizer=semgrep_normalizer,
+                    scanner_id="semgrep",
+                    profile_id="semgrep",
+                )
+                record = verifier.run(project_id, principal=principal, actor="cli")
+        else:
+            verifier = ScannerVerifier(
+                runner_factory=staged_gitleaks_runner_factory(gateway, config),
+                policy=policy,
+                store=store,
+                config=config,
+            )
+            record = verifier.run(project_id, principal=principal, actor="cli")
     except AuditIntegrityError:
         typer.echo("verification_error: audit_integrity_failure", err=True)
         raise typer.Exit(1) from None
