@@ -12,6 +12,7 @@ import time
 from eis.core.verification import (
     Coverage,
     Finding,
+    NormalizedTestRun,
     TerminalRunStatus,
     VerificationOutcome,
     VerificationRunRecord,
@@ -113,7 +114,7 @@ def _coverage_from_json(value: str) -> Coverage:
 def _validate_finding(finding: Finding) -> None:
     if not isinstance(finding, Finding):
         raise ValueError("invalid_finding")
-    if finding.scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy"}:
+    if finding.scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest"}:
         raise ValueError("invalid_finding")
     _safe_text(finding.rule_id, _RULE_RE, "invalid_finding")
     if finding.severity not in _SEVERITIES:
@@ -162,7 +163,7 @@ class SqliteVerificationStore:
             raise ValueError("invalid_run")
         _safe_text(start.run_id, _RUN_RE, "invalid_run")
         _safe_text(start.project_id, _PROJECT_RE, "invalid_project")
-        if start.scanner_id not in {"gitleaks", "semgrep", "osv-scanner", "trivy"}:
+        if start.scanner_id not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest"}:
             raise ValueError("invalid_scanner")
         _safe_text(start.scanner_sha256, _HASH_RE, "invalid_scanner")
         _safe_text(start.profile_id, _PROFILE_RE, "invalid_profile")
@@ -266,6 +267,18 @@ class SqliteVerificationStore:
             fingerprints.add(finding.fingerprint)
         if outcome.ended_at_ms < 1:
             raise ValueError("invalid_time")
+        tests = outcome.test_results
+        if tests is not None:
+            if not isinstance(tests, NormalizedTestRun):
+                raise ValueError("invalid_test_results")
+            if tests.total != tests.passed + tests.failed + tests.errors + tests.skipped:
+                raise ValueError("invalid_test_results")
+            if outcome.report_sha256 is None or not re.fullmatch(
+                r"[0-9a-f]{64}", outcome.report_sha256
+            ):
+                raise ValueError("invalid_test_report")
+        elif outcome.report_sha256 is not None:
+            raise ValueError("invalid_test_report")
         _validate_actor(actor)
         with self._database.session(immediate=True) as connection:
             start = connection.execute(
@@ -325,6 +338,26 @@ class SqliteVerificationStore:
                         finding.advisory_id,
                     ),
                 )
+            if outcome.test_results is not None:
+                tests = outcome.test_results
+                connection.execute(
+                    """
+                    INSERT INTO verification_test_results
+                        (run_id, total, passed, failed, errors, skipped, duration_ms,
+                         report_sha256)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        outcome.run_id,
+                        tests.total,
+                        tests.passed,
+                        tests.failed,
+                        tests.errors,
+                        tests.skipped,
+                        tests.duration_ms,
+                        outcome.report_sha256,
+                    ),
+                )
             self._chain.append_in(
                 connection,
                 event_type="verification_terminated",
@@ -343,6 +376,16 @@ class SqliteVerificationStore:
                     "scanned_files": outcome.coverage.scanned_files,
                     "skipped_files": outcome.coverage.skipped_files,
                     "coverage_truncated": outcome.coverage.truncated,
+                    "test_total": (
+                        outcome.test_results.total if outcome.test_results is not None else None
+                    ),
+                    "test_failed": (
+                        outcome.test_results.failed if outcome.test_results is not None else None
+                    ),
+                    "test_errors": (
+                        outcome.test_results.errors if outcome.test_results is not None else None
+                    ),
+                    "test_report_sha256": outcome.report_sha256,
                 },
             )
             terminal = connection.execute(
@@ -388,6 +431,28 @@ class SqliteVerificationStore:
         with self._database.session() as connection:
             rows = connection.execute(query, params).fetchall()
         return tuple(self._record_from_joined(row) for row in rows)
+
+    def get_test_results(self, run_id: str) -> NormalizedTestRun | None:
+        """Return persisted structured test counts for one run, if any."""
+        _safe_text(run_id, _RUN_RE, "run_not_found")
+        with self._database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM verification_test_results WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        from eis.core.verification import NormalizedTestRun
+
+        failed, errors, total = int(row["failed"]), int(row["errors"]), int(row["total"])
+        return NormalizedTestRun(
+            total=total,
+            passed=int(row["passed"]),
+            failed=failed,
+            errors=errors,
+            skipped=int(row["skipped"]),
+            duration_ms=int(row["duration_ms"]),
+            status="failed" if (failed or errors) else "no_tests" if total == 0 else "passed",
+        )
 
     def list_findings(self, run_id: str, *, limit: int = 100) -> tuple[Finding, ...]:
         _safe_text(run_id, _RUN_RE, "run_not_found")

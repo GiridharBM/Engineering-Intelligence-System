@@ -2020,3 +2020,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 fifth slice: bounded pytest verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), ADR-089-092, the M7 roadmap, the verification contracts/ledger, `ExecutionGateway`, the sandbox and the security docs. Reused the verification framework and ledger, preserved migrations `0031`-`0034`, and kept pass semantics strict (only real, complete passing test evidence can pass).
+
+**Implemented:** `NormalizedTestRun` and `normalize_junit_xml` parse bounded JUnit XML with DTD/ENTITY rejected before parsing, validated finite durations and bounded testcase counts, returning only counts and duration (names, tracebacks and captured output are discarded). `PytestConfig`/`pytest_profile` define the fixed approved profile (`-I -B -m pytest -p no:cacheprovider --override-ini=addopts= --junitxml <fresh EIS path> -q --tb=no --no-header .`), with no caller-supplied command or arguments. `PytestVerifier` verifies the operator-approved interpreter SHA-256, keeps the interpreter in place (a copied Python executable cannot locate its stdlib/site-packages), rechecks identity before and after execution, records a `project.verify` policy decision and audited ledger start, runs only through a `ProfileRunner` (the `ExecutionGateway` in the CLI) with a fresh non-pre-existing report path in a private temp directory, removes it on every path and reports `cleanup_failed`, maps exit codes 0-5 accurately (all-skipped, empty, missing, malformed or inconsistent evidence never passes) and persists the terminal outcome plus structured test results plus content-free audit atomically. Migration `0035_pytest_runner` admits `pytest` and adds append-only `verification_test_results`. CLI adds `eis verify <project_id> --scanner pytest` with `EIS_PYTEST_PYTHON`/`EIS_PYTEST_PYTHON_SHA256`, safe counts output and `pass=true` only for completed `tests_passed` runs.
+
+**Tests and docs:** new `tests/test_pytest_verification.py` (10 tests) covers passing counts, failing/skipped-only/empty suites, exit code 5, malformed/DOCTYPE/oversized/invalid-duration reports, missing/unapproved interpreter, policy denial, audit failure before execution, terminal-audit rollback with restart and explicit recovery without re-execution, and privacy sentinels absent from ledger/audit. Two proven defects were fixed: audit failures during policy evaluation were masked as `invalid_project` in both verifiers. Added ADR-093 and updated the roadmap, database schema, execution/permission, security architecture, threat model, README, CHANGELOG and learning guides.
+
+**Verify (local):** focused `tests/test_pytest_verification.py` -> **10 passed**; storage + verification suites -> **40 passed**; full `pytest -q` -> **804 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 218 files already formatted; `mypy src` -> 128 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit and wheel verification run before the commit.
+
+**Interpreter and isolation limitations:** the approved interpreter's stdlib, site-packages and pytest installation are trusted; `-I` isolates from user site-packages and `PYTHON*` environment and `--override-ini=addopts=` discards inherited options, but project `conftest.py` and plugins execute inside the gateway's isolation, so untrusted projects require T2 (fail closed when unavailable). The JUnit report is outside the project in a private temp directory; T2 containers remain network-disabled and no dependency installation or arbitrary network access is added.
+
+**Remaining M7:** Node/Flutter/Java/container runners, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

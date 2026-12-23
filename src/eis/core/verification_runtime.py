@@ -13,6 +13,8 @@ normalized findings reach the ledger.
 from __future__ import annotations
 
 import hashlib
+import shutil
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -24,9 +26,11 @@ from eis.core.audit_chain import AuditIntegrityError
 from eis.core.execution import CommandProfile, ExecutionResult
 from eis.core.policy_service import PolicyService
 from eis.core.verification import (
+    MAX_TEST_REPORT_BYTES,
     Coverage,
     GitleaksAdapter,
     NormalizedScan,
+    NormalizedTestRun,
     VerificationError,
     VerificationOutcome,
     VerificationRunRecord,
@@ -35,6 +39,7 @@ from eis.core.verification import (
     VerifiedScanner,
     classify_scanner_exit,
     database_modified_ms,
+    normalize_junit_xml,
     normalize_osv,
     normalize_semgrep,
     normalize_trivy,
@@ -52,6 +57,57 @@ GITLEAKS_PROFILE_ID = "gitleaks"
 SEMGREP_PROFILE_ID = "semgrep"
 OSV_PROFILE_ID = "osv-scanner"
 TRIVY_PROFILE_ID = "trivy"
+PYTEST_PROFILE_ID = "pytest"
+
+
+@dataclass(frozen=True)
+class PytestConfig:
+    executable: Path
+    approved_sha256: str
+    max_output_bytes: int = 4 * 1024 * 1024
+    timeout_seconds: int = 600
+
+
+def pytest_profile(config: PytestConfig, report_path: Path) -> CommandProfile:
+    """Fixed pytest argv for an approved interpreter; no caller arguments.
+
+    `-I` isolates the interpreter from user site-packages and PYTHON* env,
+    `--override-ini=addopts=` ignores configured extra arguments, and the JUnit
+    report path is EIS-generated (never supplied by a caller or model).
+    """
+    if not isinstance(config, PytestConfig):
+        raise VerificationError("invalid_config")
+    if not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    report = Path(report_path)
+    if not report.is_absolute() or report.exists():
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=PYTEST_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "-I",
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "--override-ini=addopts=",
+            "--junitxml",
+            str(report),
+            "-q",
+            "--tb=no",
+            "--no-header",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
 GITLEAKS_ENV_ALLOWLIST = frozenset({"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
 
 
@@ -509,6 +565,186 @@ class ScannerVerifier:
 
 
 GitleaksVerifier = ScannerVerifier
+
+
+class PytestVerifier:
+    """Bounded pytest run with an approved interpreter and structured evidence."""
+
+    def __init__(
+        self,
+        *,
+        runner_factory: Callable[[Path, Path], ProfileRunner],
+        policy: PolicyService,
+        store: VerificationStore,
+        config: PytestConfig,
+    ) -> None:
+        self._runner_factory = runner_factory
+        self._policy = policy
+        self._store = store
+        self._config = config
+
+    def run(
+        self,
+        project_id: str,
+        *,
+        principal: str = "agent:eis.primary",
+        actor: str = "system",
+        now_ms: int | None = None,
+    ) -> VerificationRunRecord:
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        run_id = f"vrun_{uuid.uuid4().hex}"
+        digest: str | None = None
+        preflight: str | None = None
+        try:
+            digest = verify_scanner_binary(self._config.executable, self._config.approved_sha256)
+        except VerificationError as exc:
+            preflight = exc.code
+        try:
+            principal_obj = Principal.parse(principal)
+        except Exception:  # noqa: BLE001 - fail closed with a safe code
+            raise VerificationError("invalid_principal") from None
+        try:
+            decision = self._policy.evaluate(
+                PolicyRequest(
+                    principal=principal_obj,
+                    action=Action("project.verify"),
+                    resource=Resource("project", identifier=project_id),
+                    context=PolicyContext(source="agent"),
+                )
+            )
+        except AuditIntegrityError:
+            raise
+        except Exception:  # noqa: BLE001 - invalid project or policy input
+            raise VerificationError("invalid_project") from None
+        if preflight is None and decision.effect != "allow":
+            preflight = "policy_denied"
+        self._store.record_start(
+            VerificationRunStart(
+                run_id=run_id,
+                project_id=project_id,
+                scanner_id="pytest",
+                scanner_sha256=digest or self._config.approved_sha256,
+                profile_id=PYTEST_PROFILE_ID,
+                principal=principal,
+                policy_decision_id=decision.decision_id,
+                policy_version=decision.policy_version,
+                policy_hash=decision.policy_hash,
+                max_output_bytes=self._config.max_output_bytes,
+                timeout_seconds=self._config.timeout_seconds,
+                started_at_ms=now,
+            ),
+            actor=actor,
+        )
+        if preflight is not None:
+            return self._store.record_terminal(
+                VerificationOutcome(
+                    run_id=run_id,
+                    status="unavailable",
+                    reason_code=preflight,
+                    coverage=Coverage(limitations=("tests_not_executed",)),
+                    output_sha256=None,
+                    output_bytes=None,
+                    finding_count=0,
+                    findings=(),
+                    ended_at_ms=now + 1,
+                ),
+                actor=actor,
+            )
+
+        report_dir = Path(tempfile.mkdtemp(prefix="eis-pytest-"))
+        report_path = report_dir / "report.xml"
+        changed = False
+        raw = b""
+        report_error: str | None = None
+        tests: NormalizedTestRun | None = None
+        result: ExecutionResult | None = None
+        cleanup_error: str | None = None
+        try:
+            with VerifiedScanner(self._config.executable, self._config.approved_sha256) as scanner:
+                # The interpreter stays in place: a copied Python executable
+                # cannot locate its stdlib/site-packages. Identity is checked
+                # before and after; the remaining dependency trust boundary is
+                # documented in ADR-093.
+                scanner.assert_unchanged()
+                active = self._runner_factory(self._config.executable, report_path)
+                result = active.run_profile(project_id, PYTEST_PROFILE_ID, principal=principal)
+                try:
+                    scanner.assert_unchanged()
+                except VerificationError:
+                    changed = True
+            try:
+                if not report_path.is_file():
+                    report_error = "report_missing"
+                elif report_path.stat().st_size > MAX_TEST_REPORT_BYTES:
+                    report_error = "report_too_large"
+                else:
+                    raw = report_path.read_bytes()
+            except OSError:
+                report_error = "report_unreadable"
+            if report_error is None:
+                try:
+                    tests = normalize_junit_xml(raw)
+                except VerificationError as exc:
+                    report_error = exc.code
+        finally:
+            shutil.rmtree(report_dir, ignore_errors=True)
+            if report_dir.exists():
+                cleanup_error = "cleanup_failed"
+
+        assert result is not None
+        report_sha256 = hashlib.sha256(raw).hexdigest() if raw else None
+        exit_code = result.exit_code
+        if changed:
+            status, reason = "failed", "interpreter_changed"
+        elif result.timed_out:
+            status, reason = "failed", "timeout"
+        elif result.truncated:
+            status, reason = "failed", "output_truncated"
+        elif result.error_code == "isolation_unavailable":
+            status, reason = "unavailable", "isolation_unavailable"
+        elif report_error is not None:
+            status, reason = "failed", report_error
+        elif exit_code == 5:
+            status, reason = "failed", "no_tests_collected"
+        elif exit_code == 2:
+            status, reason = "failed", "interrupted"
+        elif exit_code == 3:
+            status, reason = "failed", "internal_error"
+        elif exit_code == 4:
+            status, reason = "failed", "usage_error"
+        elif tests is None or tests.total == 0:
+            status, reason = "failed", "no_tests"
+        elif tests.failed or tests.errors or exit_code == 1:
+            status, reason = "failed", "tests_failed"
+        elif tests.total == tests.skipped:
+            status, reason = "failed", "all_tests_skipped"
+        elif exit_code != 0:
+            status, reason = "failed", "runner_failed"
+        else:
+            status, reason = "completed", "tests_passed"
+        if cleanup_error is not None and status == "completed":
+            status, reason = "failed", "cleanup_failed"
+        limitations = ["pytest_no_coverage_data"]
+        if tests is not None and tests.skipped:
+            limitations.append("pytest_skipped_tests")
+        if result.truncated:
+            limitations.append("pytest_output_truncated")
+        return self._store.record_terminal(
+            VerificationOutcome(
+                run_id=run_id,
+                status=status,  # type: ignore[arg-type]
+                reason_code=reason,
+                coverage=Coverage(limitations=tuple(limitations)),
+                output_sha256=report_sha256,
+                output_bytes=len(raw) if raw else None,
+                finding_count=0,
+                findings=(),
+                ended_at_ms=now + 2,
+                test_results=tests,
+                report_sha256=report_sha256 if tests is not None else None,
+            ),
+            actor=actor,
+        )
 
 
 def _outcome(

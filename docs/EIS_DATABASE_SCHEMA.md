@@ -19,6 +19,8 @@ Related: [EIS_MEMORY_ARCHITECTURE.md](EIS_MEMORY_ARCHITECTURE.md), [EIS_AGENT_RU
 | Enums | `TEXT` with `CHECK (col IN (...))`; values are part of the contract |
 | Soft delete | `deleted_at INTEGER NULL`; queries exclude by default |
 | Migrations | Alembic, forward-only; destructive migrations require a verified backup |
+
+Verification ledger (M7): `verification_runs` -> `verification_run_outcomes` -> `verification_findings` plus `verification_test_results` (counts with exact-sum check, duration, JUnit report hash) for pytest runs; all are append-only with update/delete blocked.
 | Write discipline | Short transactions; `BEGIN IMMEDIATE` for read-modify-write; one worker writer |
 
 No table stores secrets (C3). No table stores absolute project paths except `project_roots`, which is local-only and excluded from exports.

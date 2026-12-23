@@ -103,6 +103,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-090 | Semgrep adapter: pinned binary and rules, offline fixed argv, shared ledger and normalization | Accepted |
 | ADR-091 | OSV-Scanner adapter: pinned binary and database digests, offline execution, dependency findings | Accepted |
 | ADR-092 | Trivy adapter: pinned binary and cache-layout database, offline filesystem scans, dependency findings | Accepted |
+| ADR-093 | Bounded pytest verification: approved interpreter identity, confined JUnit evidence and structured test-result ledger | Accepted |
 
 ---
 
@@ -1439,6 +1440,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **No silent pass.** A nonzero exit, malformed/oversized output, stale or unknown database, unsupported targets or missing targets are disclosed, and the CLI returns `pass=false` for them. Interrupted runs require explicit recovery and are never re-executed.
 
 **Consequences.** Four scanners share one verification framework and ledger. Trivy image/registry scanning, test-runner adapters, readiness reports and accepted-risk workflows remain later M7 slices.
+
+---
+
+## ADR-093 — Bounded pytest verification
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7 needs test-runner adapters with structured evidence. pytest is the first. Test reports can contain names, tracebacks, captured output and secrets, and an empty or inconsistent report must never look like a pass.
+
+**Decision.**
+- **Ledger migration `0035`.** The append-only verification tables are widened to admit `pytest`, and a bounded `verification_test_results` table stores total/passed/failed/errors/skipped (exact-sum constrained), duration and the JUnit report SHA-256. `0031`-`0034` are untouched; existing scanner records and audit history are preserved.
+- **Approved interpreter identity.** The operator supplies an absolute interpreter path and SHA-256 (`EIS_PYTEST_PYTHON`, `EIS_PYTEST_PYTHON_SHA256`). The digest is verified and the interpreter is kept in place: a copied Python executable cannot locate its stdlib or installed pytest. Identity (device/inode/size/mtime) is rechecked before and after execution. Trust boundary: the approved interpreter's stdlib, site-packages and pytest installation are trusted; `-I` isolates from user site-packages and `PYTHON*` environment, and `--override-ini=addopts=` discards inherited options. Project `conftest.py` and plugins execute inside the gateway's isolation, so untrusted projects require T2.
+- **Fixed profile only.** `-I -B -m pytest -p no:cacheprovider --override-ini=addopts= --junitxml <fresh EIS path> -q --tb=no --no-header .` - no caller-supplied command or arguments. The report path is EIS-generated, must not pre-exist, lives in a private temporary directory outside the project, and is removed on every path (cleanup failure reported as `cleanup_failed`). A pre-existing report is never trusted.
+- **Existing controls.** Execution goes through `ExecutionGateway` with registered roots, a recorded `project.verify` policy decision, integrity checks and T1/T2 routing; untrusted projects require T2 and fail closed when it is unavailable. The environment is the minimal allowlist; no dependency installation or arbitrary network access is added. T2 containers remain network-disabled.
+- **Evidence rules.** JUnit XML is bounded and parsed without DTD/entity support (any DOCTYPE/ENTITY is rejected). Only counts and duration are extracted; test names, tracebacks, captured output and the raw report are never persisted. Exit codes: 0 is a pass only with at least one real passing test; 1 failed tests; 2 interrupted; 3 internal error; 4 usage error; 5 no tests collected. All-skipped, empty, missing, oversized, malformed or inconsistent evidence is never a pass.
+- **Atomic, recoverable persistence.** The terminal outcome, test-result row and content-free audit event commit together. Interrupted runs stay running until explicit recovery marks them `verification_unverified`; recovery never reruns pytest.
+- **CLI.** `eis verify <project_id> --scanner pytest` prints only safe metadata/counts; `pass=true` requires `completed` with `tests_passed`.
+
+**Consequences.** Python test verification now shares the scanner framework and ledger. Node, Flutter, Java and container runners remain later M7 slices.
 
 ---
 

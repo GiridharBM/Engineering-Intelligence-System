@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+from xml.etree import ElementTree
 
 from eis.core.project_roots import is_junction
 
@@ -411,6 +412,8 @@ class VerificationOutcome:
     finding_count: int
     findings: tuple[Finding, ...]
     ended_at_ms: int
+    test_results: NormalizedTestRun | None = None
+    report_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -448,6 +451,8 @@ class VerificationStore(Protocol):
     ) -> tuple[VerificationRunRecord, ...]: ...
 
     def list_findings(self, run_id: str, *, limit: int = 100) -> tuple[Finding, ...]: ...
+
+    def get_test_results(self, run_id: str) -> NormalizedTestRun | None: ...
 
     def recover_unverified(
         self, run_id: str, *, actor: str = "system", now_ms: int | None = None
@@ -1114,6 +1119,86 @@ class TrivyAdapter:
         self, payload: bytes | str, *, evidence_prefix: str = "scan"
     ) -> tuple[Finding, ...]:
         return self.normalize_scan(payload, evidence_prefix=evidence_prefix).findings
+
+
+MAX_TEST_REPORT_BYTES = 4 * 1024 * 1024
+MAX_TESTCASES = 10_000
+_UNSAFE_XML = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class NormalizedTestRun:
+    total: int
+    passed: int
+    failed: int
+    errors: int
+    skipped: int
+    duration_ms: int
+    status: str
+
+
+def _test_time(value: str | None) -> float:
+    if value is None:
+        return 0.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise VerificationError("invalid_output") from None
+    if seconds != seconds or not 0.0 <= seconds <= 86_400.0:
+        raise VerificationError("invalid_output")
+    return seconds
+
+
+def normalize_junit_xml(payload: bytes | str) -> NormalizedTestRun:
+    """Safely summarize bounded JUnit XML; names, tracebacks and output discarded."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_TEST_REPORT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        text = bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        raise VerificationError("invalid_output") from None
+    if _UNSAFE_XML.search(text):
+        # No DTDs or entity declarations: prevents entity-expansion attacks.
+        raise VerificationError("unsafe_xml")
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        raise VerificationError("invalid_output") from None
+    if root.tag == "testsuite":
+        suites = [root]
+    elif root.tag == "testsuites":
+        suites = root.findall("testsuite")
+    else:
+        raise VerificationError("invalid_output")
+    total = failed = errors = skipped = 0
+    duration = 0.0
+    for suite in suites:
+        duration += _test_time(suite.get("time"))
+        for case in suite.findall("testcase"):
+            total += 1
+            if total > MAX_TESTCASES:
+                raise VerificationError("too_many_tests")
+            duration += _test_time(case.get("time"))
+            if case.find("failure") is not None:
+                failed += 1
+            elif case.find("error") is not None:
+                errors += 1
+            elif case.find("skipped") is not None:
+                skipped += 1
+    passed = total - failed - errors - skipped
+    status = "no_tests" if total == 0 else "failed" if (failed or errors) else "passed"
+    return NormalizedTestRun(
+        total=total,
+        passed=passed,
+        failed=failed,
+        errors=errors,
+        skipped=skipped,
+        duration_ms=int(duration * 1000),
+        status=status,
+    )
 
 
 class VerificationAdapter(Protocol):
