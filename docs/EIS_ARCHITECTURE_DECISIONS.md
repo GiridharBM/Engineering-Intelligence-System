@@ -101,6 +101,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-088 | Incident-response runbook and bounded isolated restore drills | Accepted |
 | ADR-089 | Gitleaks verification adapter: digest-pinned staged execution, normalized findings and append-only run ledger | Accepted |
 | ADR-090 | Semgrep adapter: pinned binary and rules, offline fixed argv, shared ledger and normalization | Accepted |
+| ADR-091 | OSV-Scanner adapter: pinned binary and database digests, offline execution, dependency findings | Accepted |
 
 ---
 
@@ -1400,6 +1401,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **CLI.** `eis verify --scanner semgrep` uses the existing conventions and requires `EIS_SEMGREP_PATH`, `EIS_SEMGREP_SHA256`, `EIS_SEMGREP_RULES` and `EIS_SEMGREP_RULES_SHA256`.
 
 **Consequences.** Two scanners now share one verification framework and ledger. OSV-Scanner, Trivy, test runners and readiness reports remain later M7 slices.
+
+---
+
+## ADR-091 — OSV-Scanner adapter with pinned binary and database
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7's third adapter verifies dependency vulnerabilities. It must run offline, use an operator-approved binary and local vulnerability database, never install dependencies or query remote services, and feed the same ledger.
+
+**Decision.**
+- **Ledger migration `0033`.** The append-only verification tables are rebuilt to admit `osv-scanner` and the findings table gains validated nullable `package`, `ecosystem` and `advisory_id` columns. `0031` and `0032` are untouched; existing rows copy verbatim.
+- **Digest-pinned binary and database.** Both the executable and the local database are configured by the operator with SHA-256 digests. Database integrity is a deterministic tree digest (sorted relative paths plus per-file hashes) with bounded file count/size and rejection of symlinks, junctions and special files. **Freshness is separate**: it comes from the database's modification time and is disclosed as `osv_database_stale` or `osv_database_freshness_unknown`; a digest proves integrity, never freshness.
+- **Private staging.** Binary and database are copied into private temporary directories with exclusively created `0600` files, re-hashed, and only the staged copies are executed and passed to the scanner. Staged copies are re-verified after the run, and cleanup failures are reported as `cleanup_failed` rather than ignored.
+- **Offline fixed argv.** `scan --format json --offline --local-db-path <staged db> --recursive .` - no remote queries, downloads, telemetry or dependency installation. `ExecutionGateway` still enforces registered project roots, the `security.scan` policy decision, integrity, timeouts, output caps, T1 hardening and T2-for-untrusted.
+- **Supported version and flags.** The approved binary digest is the trust anchor. The argv targets the OSV-Scanner `scan` interface with `--offline` and `--local-db-path`. No real pinned OSV-Scanner binary was available in this environment, so the exact supported version's flags are not independently verified here; a binary that does not support them fails as invalid output and can never produce a pass. Routine tests use fake runners and transports.
+- **Normalization.** Unsafe paths are rejected before parsing; advisory summaries, details, URLs and arbitrary metadata are discarded; titles are EIS constants; severities come from a validated mapping; fingerprints include the package/version/ecosystem only as hashed extra material; duplicates deduplicate deterministically; JSON size and counts are bounded. Unsupported ecosystems are recorded as `None` with an explicit limitation.
+- **No silent pass.** A nonzero exit, malformed/oversized output, stale or unknown freshness, unsupported ecosystems or missing manifests are disclosed, and the CLI returns `pass=false` for stale, unsupported, errored or truncated scans. Interrupted runs require explicit recovery and are never re-executed.
+
+**Consequences.** Three scanners share one verification framework and ledger. Trivy, test-runner adapters, readiness reports and accepted-risk workflows remain later M7 slices.
 
 ---
 

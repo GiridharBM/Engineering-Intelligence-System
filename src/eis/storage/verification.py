@@ -113,7 +113,7 @@ def _coverage_from_json(value: str) -> Coverage:
 def _validate_finding(finding: Finding) -> None:
     if not isinstance(finding, Finding):
         raise ValueError("invalid_finding")
-    if finding.scanner not in {"gitleaks", "semgrep"}:
+    if finding.scanner not in {"gitleaks", "semgrep", "osv-scanner"}:
         raise ValueError("invalid_finding")
     _safe_text(finding.rule_id, _RULE_RE, "invalid_finding")
     if finding.severity not in _SEVERITIES:
@@ -134,6 +134,18 @@ def _validate_finding(finding: Finding) -> None:
         raise ValueError("invalid_finding")
     _safe_text(finding.fingerprint, _HASH_RE, "invalid_finding")
     _safe_text(finding.evidence_ref, _EVIDENCE_RE, "invalid_finding")
+    if finding.package is not None and not re.fullmatch(
+        r"[A-Za-z0-9._@/+:-]{1,128}", finding.package
+    ):
+        raise ValueError("invalid_finding")
+    if finding.ecosystem is not None and not re.fullmatch(
+        r"[A-Za-z0-9._-]{1,32}", finding.ecosystem
+    ):
+        raise ValueError("invalid_finding")
+    if finding.advisory_id is not None and not re.fullmatch(
+        r"[A-Za-z0-9-]{3,64}", finding.advisory_id
+    ):
+        raise ValueError("invalid_finding")
 
 
 class SqliteVerificationStore:
@@ -150,7 +162,7 @@ class SqliteVerificationStore:
             raise ValueError("invalid_run")
         _safe_text(start.run_id, _RUN_RE, "invalid_run")
         _safe_text(start.project_id, _PROJECT_RE, "invalid_project")
-        if start.scanner_id not in {"gitleaks", "semgrep"}:
+        if start.scanner_id not in {"gitleaks", "semgrep", "osv-scanner"}:
             raise ValueError("invalid_scanner")
         _safe_text(start.scanner_sha256, _HASH_RE, "invalid_scanner")
         _safe_text(start.profile_id, _PROFILE_RE, "invalid_profile")
@@ -293,8 +305,9 @@ class SqliteVerificationStore:
                     """
                     INSERT INTO verification_findings
                         (run_id, fingerprint, scanner, rule_id, severity, category,
-                         file_path, line, title, evidence_ref)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         file_path, line, title, evidence_ref, package, ecosystem,
+                         advisory_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         outcome.run_id,
@@ -307,6 +320,9 @@ class SqliteVerificationStore:
                         finding.line,
                         finding.title,
                         finding.evidence_ref,
+                        finding.package,
+                        finding.ecosystem,
+                        finding.advisory_id,
                     ),
                 )
             self._chain.append_in(
@@ -394,6 +410,9 @@ class SqliteVerificationStore:
                 title=str(row["title"]),
                 fingerprint=str(row["fingerprint"]),
                 evidence_ref=str(row["evidence_ref"]),
+                package=None if row["package"] is None else str(row["package"]),
+                ecosystem=None if row["ecosystem"] is None else str(row["ecosystem"]),
+                advisory_id=None if row["advisory_id"] is None else str(row["advisory_id"]),
             )
             for row in rows
         )

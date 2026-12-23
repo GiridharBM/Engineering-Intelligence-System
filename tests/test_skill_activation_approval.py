@@ -818,7 +818,7 @@ def test_restart_append_only_legacy_migration_and_wheel_config(
             command.upgrade(config, "head")
         with legacy.connect() as connection:
             version = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert version == "0032_semgrep_scanner"
+            assert version == "0033_osv_scanner"
             row = connection.execute("SELECT * FROM approvals WHERE id = 'apr_seed'").fetchone()
             assert row is not None
             assert row["action"] == "project.write" and row["risk_class"] == "A3"

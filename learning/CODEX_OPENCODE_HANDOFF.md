@@ -1978,3 +1978,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** OSV-Scanner/Trivy adapters, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 third slice: OSV-Scanner dependency verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the M7 roadmap, ADR-089/090, the verification framework, scanner runtime, migration `0032` and the security docs. Reused the existing framework and ledger, preserved `0031`/`0032`, and kept pass semantics strict (stale databases, unsupported ecosystems and incomplete coverage cannot pass).
+
+**Implemented:** migration `0033_osv_scanner` (ADR-091) rebuilds the append-only verification tables to admit `osv-scanner` and adds validated nullable package/ecosystem/advisory columns to findings; storage validates and persists them. OSV normalization is strict and bounded: unsafe paths rejected before parsing, advisory summaries/details/URLs/metadata discarded, trusted EIS titles, validated severities, stable fingerprints that hash package/version/ecosystem as extra material, deterministic deduplication, and explicit limitations for unsupported ecosystems, missing manifests and stale/unknown database freshness. The `OsvScannerAdapter` requires an approved local database (non-symlink) and pinned binary. `VerifiedDatabase` pins database contents by deterministic tree SHA-256 (never modification time, which is only freshness), stages the tree into a private directory with exclusive `0600` files, re-verifies it, and reports cleanup failures. `osv_profile` uses fixed offline argv (`scan --format json --offline --local-db-path <staged> --recursive .`); the staged binary and staged database are the only paths launched through `ExecutionGateway`, preserving policy, integrity, T1/T2, timeout and output controls. `eis verify <project_id> --scanner osv-scanner` requires `EIS_OSV_SCANNER_PATH/SHA256` and `EIS_OSV_DATABASE/SHA256`; `pass=true` is blocked for stale/unknown freshness, unsupported ecosystems, missing manifests, semgrep errors or truncation.
+
+**Supported version and offline flags:** the approved binary digest is the trust anchor; the fixed argv targets the OSV-Scanner `scan` interface with `--offline`/`--local-db-path`. No real pinned OSV-Scanner binary was available in this environment, so its exact version flags are not independently verified here; an incompatible binary produces invalid output and can never pass. Routine tests use fake runners and synthetic vulnerability data.
+
+**Tests and docs:** `tests/test_verification.py` grew to 27 tests, adding an OSV corpus with measured precision/recall, duplicate advisories, unsupported ecosystems, stale freshness, discarded description/secret sentinels, staged binary+database launch and cleanup, database tampering/unapproved/missing handling, and staging cleanup-failure reporting; the migration `0032->0033` upgrade, existing Gitleaks/Semgrep regressions and storage round-trip remain green. Added ADR-091 and updated the roadmap, security architecture, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused `tests/test_verification.py` -> **27 passed**; full `pytest -q` -> **791 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 215 files already formatted; `mypy src` -> 126 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass; Markdown links 54 files / 350 links / 0 broken.
+
+**Remaining M7:** Trivy, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**
