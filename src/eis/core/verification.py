@@ -18,20 +18,24 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+
+from eis.core.project_roots import is_junction
 
 CONTRACT_VERSION = "verification-adapter-v1"
 NORMALIZER_VERSION = "findings-v1"
 MAX_SCANNER_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_FINDINGS = 10_000
 
-ScannerId = Literal["gitleaks"]
+ScannerId = Literal["gitleaks", "semgrep", "osv-scanner"]
 Severity = Literal["critical", "high", "medium", "low", "info"]
 SEVERITIES = frozenset({"critical", "high", "medium", "low", "info"})
-SCANNERS: frozenset[str] = frozenset({"gitleaks"})
+SCANNERS: frozenset[str] = frozenset({"gitleaks", "semgrep", "osv-scanner"})
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _RELATIVE_PATH_RE = re.compile(r"^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,511}$")
@@ -88,6 +92,9 @@ class Finding:
     title: str
     fingerprint: str
     evidence_ref: str
+    package: str | None = None
+    ecosystem: str | None = None
+    advisory_id: str | None = None
 
 
 def scanner_binary_sha256(path: Path) -> str:
@@ -198,11 +205,13 @@ class VerifiedScanner:
         ):
             raise VerificationError("scanner_changed")
 
-    def __exit__(self, *_args: object) -> None:
+    def __exit__(self, exc_type: object, *_args: object) -> None:
         staged = self._staged
         self._staged = None
         if staged is not None:
             shutil.rmtree(staged, ignore_errors=True)
+            if staged.exists() and exc_type is None:
+                raise VerificationError("cleanup_failed")
         handle = self._handle
         self._handle = None
         if handle is not None:
@@ -281,11 +290,12 @@ def _severity(value: object) -> Severity:
 
 
 def finding_fingerprint(
-    *, scanner: str, rule_id: str, file_path: str, line: int, title: str
+    *, scanner: str, rule_id: str, file_path: str, line: int, title: str, extra: str = ""
 ) -> str:
     """Stable across runs; deliberately contains no secret or match material."""
     payload = json.dumps(
         {
+            "extra": extra,
             "file": file_path,
             "line": line,
             "rule": rule_id,
@@ -558,6 +568,356 @@ def normalize_semgrep(payload: bytes | str, *, evidence_prefix: str = "scan") ->
         ),
         scanner_errors=scanner_errors,
     )
+
+
+OSV_SUPPORTED_ECOSYSTEMS = frozenset(
+    {
+        "npm",
+        "PyPI",
+        "cargo",
+        "Go",
+        "Maven",
+        "NuGet",
+        "RubyGems",
+        "Packagist",
+        "Pub",
+        "Hex",
+        "CRAN",
+        "SwiftURL",
+        "GitHub Actions",
+    }
+)
+OSV_MAX_DATABASE_AGE_MS = 30 * 86_400_000
+_PACKAGE_RE = re.compile(r"^[A-Za-z0-9._@/+:-]{1,128}$")
+_ADVISORY_RE = re.compile(r"^[A-Za-z0-9-]{3,64}$")
+
+
+def _osv_severity(value: object) -> Severity:
+    if isinstance(value, dict):
+        label = value.get("severity")
+        if isinstance(label, str):
+            lowered = label.strip().lower()
+            if lowered in {"critical", "high", "medium", "moderate", "low"}:
+                return ({"moderate": "medium"}).get(lowered, lowered)  # type: ignore[return-value]
+    return "medium"
+
+
+def normalize_osv(
+    payload: bytes | str,
+    *,
+    evidence_prefix: str = "scan",
+    database_modified_ms: int | None = None,
+    now_ms: int | None = None,
+) -> NormalizedScan:
+    """Strictly normalize bounded OSV-Scanner JSON; descriptions and URLs discarded."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_SCANNER_OUTPUT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        data = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise VerificationError("invalid_output") from None
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise VerificationError("invalid_output")
+    results = data["results"]
+    if len(results) > MAX_FINDINGS:
+        raise VerificationError("too_many_findings")
+
+    findings: dict[str, Finding] = {}
+    scanned = 0
+    unsupported = 0
+    total = 0
+    for result in results:
+        if not isinstance(result, dict):
+            raise VerificationError("invalid_output")
+        source = result.get("source")
+        if isinstance(source, dict) and source.get("path") is not None:
+            file_path = _safe_relative_path(source.get("path"))
+        else:
+            file_path = "dependency-manifest"
+        packages = result.get("packages")
+        if not isinstance(packages, list):
+            raise VerificationError("invalid_output")
+        scanned += 1
+        for entry in packages:
+            if not isinstance(entry, dict):
+                raise VerificationError("invalid_output")
+            package = entry.get("package")
+            if not isinstance(package, dict):
+                raise VerificationError("invalid_output")
+            name = package.get("name")
+            if not isinstance(name, str) or not _PACKAGE_RE.fullmatch(name):
+                raise VerificationError("invalid_output")
+            ecosystem_value = package.get("ecosystem")
+            ecosystem = (
+                ecosystem_value
+                if isinstance(ecosystem_value, str) and ecosystem_value in OSV_SUPPORTED_ECOSYSTEMS
+                else None
+            )
+            if ecosystem is None:
+                unsupported += 1
+            version = package.get("version")
+            version_text = version if isinstance(version, str) else ""
+            vulnerabilities = entry.get("vulnerabilities", [])
+            if not isinstance(vulnerabilities, list) or len(vulnerabilities) > 1_000:
+                raise VerificationError("invalid_output")
+            for vulnerability in vulnerabilities:
+                if not isinstance(vulnerability, dict):
+                    raise VerificationError("invalid_output")
+                advisory = vulnerability.get("id")
+                if not isinstance(advisory, str) or not _ADVISORY_RE.fullmatch(advisory):
+                    raise VerificationError("invalid_output")
+                total += 1
+                if total > MAX_FINDINGS:
+                    raise VerificationError("too_many_findings")
+                fingerprint = finding_fingerprint(
+                    scanner="osv-scanner",
+                    rule_id=advisory,
+                    file_path=file_path,
+                    line=0,
+                    title="Vulnerable dependency",
+                    extra=f"{name}@{version_text}:{ecosystem or 'unknown'}",
+                )
+                if fingerprint in findings:
+                    continue
+                findings[fingerprint] = Finding(
+                    scanner="osv-scanner",
+                    rule_id=advisory,
+                    severity=_osv_severity(vulnerability.get("database_specific")),
+                    category="dependency",
+                    file_path=file_path,
+                    line=0,
+                    title="Vulnerable dependency",
+                    fingerprint=fingerprint,
+                    evidence_ref=f"{evidence_prefix}_{len(findings):06d}",
+                    package=name,
+                    ecosystem=ecosystem,
+                    advisory_id=advisory,
+                )
+
+    limitations: list[str] = []
+    if unsupported:
+        limitations.append("osv_unsupported_ecosystem")
+    if not results:
+        limitations.append("osv_no_manifests")
+    if database_modified_ms is None:
+        limitations.append("osv_database_freshness_unknown")
+    else:
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        if (
+            database_modified_ms > now + 86_400_000
+            or now - database_modified_ms > OSV_MAX_DATABASE_AGE_MS
+        ):
+            limitations.append("osv_database_stale")
+    return NormalizedScan(
+        findings=tuple(findings[key] for key in sorted(findings)),
+        coverage=Coverage(
+            scanned_files=scanned,
+            skipped_files=0,
+            truncated=False,
+            limitations=tuple(limitations),
+        ),
+        scanner_errors=0,
+    )
+
+
+@dataclass(frozen=True)
+class OsvScannerAdapter:
+    """Third scanner adapter: offline OSV-Scanner with a pinned local database."""
+
+    database_path: Path
+    scanner_id: str = "osv-scanner"
+
+    def __post_init__(self) -> None:
+        database = Path(self.database_path)
+        if not database.is_absolute() or not database.exists() or database.is_symlink():
+            raise VerificationError("database_unapproved")
+
+    def detect(self, executable: Path | None, approved_sha256: str) -> ScannerDetection:
+        if executable is None or not Path(executable).is_file():
+            return ScannerDetection("osv-scanner", False, None, None, "scanner_unavailable")
+        try:
+            digest = verify_scanner_binary(Path(executable), approved_sha256)
+        except VerificationError as exc:
+            return ScannerDetection("osv-scanner", False, None, None, exc.code)
+        return ScannerDetection("osv-scanner", True, digest, None, None)
+
+    def database_modified_ms(self) -> int | None:
+        database = Path(self.database_path)
+        try:
+            if database.is_dir():
+                newest = 0
+                for index, item in enumerate(database.rglob("*")):
+                    if index >= 10_000:
+                        break
+                    if item.is_file() and not item.is_symlink():
+                        newest = max(newest, item.stat().st_mtime_ns // 1_000_000)
+                return newest or None
+            return database.stat().st_mtime_ns // 1_000_000
+        except OSError:
+            return None
+
+    def command(self, project_root: Path) -> tuple[str, ...]:
+        # Fixed offline argv for the supported OSV-Scanner line: no remote
+        # queries, downloads, telemetry or dependency installation. A binary
+        # whose flags differ fails as invalid output, never as a pass.
+        return (
+            "osv-scanner",
+            "scan",
+            "--format",
+            "json",
+            "--offline",
+            "--local-db-path",
+            str(self.database_path),
+            "--recursive",
+            str(Path(project_root)),
+        )
+
+    def normalize_scan(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> NormalizedScan:
+        return normalize_osv(
+            payload,
+            evidence_prefix=evidence_prefix,
+            database_modified_ms=self.database_modified_ms(),
+        )
+
+    def normalize(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> tuple[Finding, ...]:
+        return self.normalize_scan(payload, evidence_prefix=evidence_prefix).findings
+
+
+def _tree_files(root: Path) -> list[Path]:
+    target = Path(root)
+    if target.is_symlink():
+        raise VerificationError("database_unsafe")
+    if target.is_file():
+        return [target]
+    if not target.is_dir():
+        raise VerificationError("database_unavailable")
+    found: list[Path] = []
+    stack: list[tuple[Path, int]] = [(target, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > 32:
+            raise VerificationError("database_limit")
+        try:
+            with os.scandir(current) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.is_symlink() or is_junction(path):
+                        raise VerificationError("database_unsafe")
+                    metadata = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(metadata.st_mode):
+                        stack.append((path, depth + 1))
+                    elif stat.S_ISREG(metadata.st_mode):
+                        found.append(path)
+                    else:
+                        raise VerificationError("database_unsafe")
+        except OSError:
+            raise VerificationError("database_unavailable") from None
+    return sorted(found)
+
+
+def tree_sha256(
+    root: Path, *, max_files: int = 10_000, max_bytes: int = 2 * 1024 * 1024 * 1024
+) -> str:
+    """Deterministic digest over a file or directory tree (paths + file hashes)."""
+    target = Path(root)
+    files = _tree_files(target)
+    if len(files) > max_files:
+        raise VerificationError("database_limit")
+    digest = hashlib.sha256()
+    total = 0
+    for file in files:
+        relative = file.relative_to(target).as_posix() if target.is_dir() else file.name
+        file_digest = hashlib.sha256()
+        with file.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                file_digest.update(chunk)
+                total += len(chunk)
+                if total > max_bytes:
+                    raise VerificationError("database_limit")
+        digest.update(relative.encode("utf-8") + b"\x00")
+        digest.update(file_digest.hexdigest().encode("ascii") + b"\n")
+    return digest.hexdigest()
+
+
+def database_modified_ms(path: Path) -> int | None:
+    """Freshness metadata only; never used as an integrity signal."""
+    try:
+        target = Path(path)
+        if target.is_dir():
+            newest = 0
+            for index, item in enumerate(target.rglob("*")):
+                if index >= 10_000:
+                    break
+                if item.is_file() and not item.is_symlink():
+                    newest = max(newest, item.stat().st_mtime_ns // 1_000_000)
+            return newest or None
+        return target.stat().st_mtime_ns // 1_000_000
+    except OSError:
+        return None
+
+
+def _copy_private(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as out, source.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            out.write(chunk)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+@dataclass
+class VerifiedDatabase:
+    """Copy a digest-pinned database tree into a private staging directory."""
+
+    path: Path
+    approved_sha256: str
+    _staged: Path | None = None
+
+    def __enter__(self) -> Path:
+        if not _HASH_RE.fullmatch(self.approved_sha256 or ""):
+            raise VerificationError("database_digest_invalid")
+        if tree_sha256(self.path) != self.approved_sha256:
+            raise VerificationError("database_unapproved")
+        directory = Path(tempfile.mkdtemp(prefix="eis-osv-db-"))
+        try:
+            target = directory / "db"
+            for file in _tree_files(self.path):
+                relative = (
+                    file.relative_to(self.path).as_posix()
+                    if Path(self.path).is_dir()
+                    else file.name
+                )
+                _copy_private(file, target / relative)
+            if tree_sha256(target) != self.approved_sha256:
+                raise VerificationError("database_changed")
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        self._staged = directory
+        return target
+
+    def verify_staged(self) -> None:
+        if self._staged is None:
+            raise VerificationError("database_unverified")
+        if tree_sha256(self._staged / "db") != self.approved_sha256:
+            raise VerificationError("database_changed")
+
+    def __exit__(self, exc_type: object, *_args: object) -> None:
+        staged = self._staged
+        self._staged = None
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
+            if staged.exists() and exc_type is None:
+                raise VerificationError("cleanup_failed")
 
 
 class VerificationAdapter(Protocol):

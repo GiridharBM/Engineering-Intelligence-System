@@ -34,6 +34,8 @@ from eis.core.verification import (
     VerificationStore,
     VerifiedScanner,
     classify_scanner_exit,
+    database_modified_ms,
+    normalize_osv,
     normalize_semgrep,
     verify_scanner_binary,
 )
@@ -47,6 +49,7 @@ from eis.policy import (
 
 GITLEAKS_PROFILE_ID = "gitleaks"
 SEMGREP_PROFILE_ID = "semgrep"
+OSV_PROFILE_ID = "osv-scanner"
 GITLEAKS_ENV_ALLOWLIST = frozenset({"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
 
 
@@ -172,6 +175,61 @@ def semgrep_normalizer(payload: bytes) -> NormalizedScan:
     return normalize_semgrep(payload)
 
 
+def osv_profile(config: GitleaksConfig, database_path: Path) -> CommandProfile:
+    """Fixed offline OSV-Scanner argv against an approved local database."""
+    if not isinstance(config, GitleaksConfig) or not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    database = Path(database_path)
+    if not database.is_absolute() or not database.exists() or database.is_symlink():
+        raise VerificationError("database_unapproved")
+    return CommandProfile(
+        profile_id=OSV_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "scan",
+            "--format",
+            "json",
+            "--offline",
+            "--local-db-path",
+            str(database),
+            "--recursive",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
+def osv_normalizer(database_path: Path) -> Callable[[bytes], NormalizedScan]:
+    """Freshness comes from the approved database; integrity came from staging."""
+    modified = database_modified_ms(Path(database_path))
+
+    def normalize(payload: bytes) -> NormalizedScan:
+        return normalize_osv(payload, database_modified_ms=modified)
+
+    return normalize
+
+
+def staged_osv_runner_factory(
+    gateway: ProfileOverrideRunner, config: GitleaksConfig, staged_database: Path
+) -> Callable[[Path], ProfileRunner]:
+    """Bind each run to the staged verified binary and staged database."""
+
+    def factory(staged: Path) -> ProfileRunner:
+        staged_config = GitleaksConfig(
+            executable=staged,
+            approved_sha256=config.approved_sha256,
+            max_output_bytes=config.max_output_bytes,
+            timeout_seconds=config.timeout_seconds,
+        )
+        return GatewayProfileRunner(gateway, osv_profile(staged_config, staged_database))
+
+    return factory
+
+
 def staged_semgrep_runner_factory(
     gateway: ProfileOverrideRunner, config: GitleaksConfig, staged_rules: Path
 ) -> Callable[[Path], ProfileRunner]:
@@ -206,7 +264,7 @@ class ScannerVerifier:
     ) -> None:
         if (runner is None) == (runner_factory is None):
             raise VerificationError("invalid_config")
-        if scanner_id not in {"gitleaks", "semgrep"}:
+        if scanner_id not in {"gitleaks", "semgrep", "osv-scanner"}:
             raise VerificationError("invalid_config")
         self._runner = runner
         self._runner_factory = runner_factory

@@ -181,13 +181,16 @@ from eis.core.timeline import TimelineEntry, TimelineError, build_timeline
 from eis.core.verification import (
     VerificationError,
     VerificationRunRecord,
+    VerifiedDatabase,
     VerifiedScanner,
 )
 from eis.core.verification_runtime import (
     GitleaksConfig,
     ScannerVerifier,
+    osv_normalizer,
     semgrep_normalizer,
     staged_gitleaks_runner_factory,
+    staged_osv_runner_factory,
     staged_semgrep_runner_factory,
 )
 from eis.policy import (
@@ -3269,12 +3272,22 @@ def verify(
         raise typer.Exit(1)
     rules_path: str | None = None
     rules_digest: str | None = None
+    database_path: str | None = None
+    database_digest: str | None = None
     if scanner == "semgrep":
         executable = os.environ.get("EIS_SEMGREP_PATH")
         approved = os.environ.get("EIS_SEMGREP_SHA256")
         rules_path = os.environ.get("EIS_SEMGREP_RULES")
         rules_digest = os.environ.get("EIS_SEMGREP_RULES_SHA256")
         if not executable or not approved or not rules_path or not rules_digest:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    elif scanner == "osv-scanner":
+        executable = os.environ.get("EIS_OSV_SCANNER_PATH")
+        approved = os.environ.get("EIS_OSV_SCANNER_SHA256")
+        database_path = os.environ.get("EIS_OSV_DATABASE")
+        database_digest = os.environ.get("EIS_OSV_DATABASE_SHA256")
+        if not executable or not approved or not database_path or not database_digest:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
     else:
@@ -3321,6 +3334,19 @@ def verify(
                     profile_id="semgrep",
                 )
                 record = verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "osv-scanner":
+            assert database_path is not None and database_digest is not None
+            with VerifiedDatabase(Path(database_path), database_digest) as staged_database:
+                verifier = ScannerVerifier(
+                    runner_factory=staged_osv_runner_factory(gateway, config, staged_database),
+                    policy=policy,
+                    store=store,
+                    config=config,
+                    normalizer=osv_normalizer(Path(database_path)),
+                    scanner_id="osv-scanner",
+                    profile_id="osv-scanner",
+                )
+                record = verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3336,10 +3362,20 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
+    limitations = set(record.coverage.limitations) if record.coverage is not None else set()
+    blocking = {
+        "osv_database_stale",
+        "osv_database_freshness_unknown",
+        "osv_unsupported_ecosystem",
+        "osv_no_manifests",
+        "semgrep_errors",
+        "scanner_output_truncated",
+    }
     passed = (
         record.status == "completed"
         and record.coverage is not None
         and not record.coverage.truncated
+        and not (limitations & blocking)
     )
     typer.echo(f"pass={str(passed).lower()}")
     if not passed:

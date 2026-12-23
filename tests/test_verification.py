@@ -20,7 +20,11 @@ from eis.core.verification import (
     VerificationError,
     normalize_gitleaks,
 )
-from eis.core.verification_runtime import GitleaksConfig, GitleaksVerifier
+from eis.core.verification_runtime import (
+    GitleaksConfig,
+    GitleaksVerifier,
+    ScannerVerifier,
+)
 from eis.policy import Policy, PolicyEngine
 from eis.storage.db import SqliteDatabase
 from eis.storage.policy_decisions import SqlitePolicyDecisionSink
@@ -336,7 +340,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0032_semgrep_scanner"
+            == "0033_osv_scanner"
         )
         tables = {
             row[0]
@@ -444,3 +448,168 @@ def test_semgrep_profile_is_fixed_offline_and_rules_are_approved(tmp_path: Path)
     with pytest.raises(VerificationError) as exc:
         SemgrepAdapter(rules_path=tmp_path / "missing")
     assert exc.value.code == "rules_unapproved"
+
+
+def _osv_payload(
+    records: list[tuple[str, str, str, str]],
+    *,
+    manifest: str = "package-lock.json",
+    errors: list[str] | None = None,
+) -> bytes:
+    packages: list[dict[str, object]] = []
+    for package, ecosystem, version, advisory in records:
+        packages.append(
+            {
+                "package": {"name": package, "ecosystem": ecosystem, "version": version},
+                "vulnerabilities": [
+                    {
+                        "id": advisory,
+                        "summary": ARBITRARY,
+                        "details": SECRET,
+                        "references": [{"url": f"https://example.invalid/{SECRET}"}],
+                        "database_specific": {"severity": "HIGH"},
+                    }
+                ],
+            }
+        )
+    return json.dumps(
+        {"results": [{"source": {"path": manifest}, "packages": packages}], "errors": errors or []}
+    ).encode()
+
+
+def test_osv_corpus_precision_recall_and_duplicate_advisories() -> None:
+    from eis.core.verification import normalize_osv
+
+    records = [
+        ("lodash", "npm", "4.17.20", "GHSA-aaaa-bbbb-cccc"),
+        ("lodash", "npm", "4.17.20", "GHSA-aaaa-bbbb-cccc"),
+        ("requests", "PyPI", "2.0.0", "GHSA-dddd-eeee-ffff"),
+        ("left-pad", "npm", "1.0.0", "CVE-2024-0001"),
+    ]
+    expected = {
+        ("GHSA-aaaa-bbbb-cccc", "lodash", "npm"),
+        ("GHSA-dddd-eeee-ffff", "requests", "PyPI"),
+        ("CVE-2024-0001", "left-pad", "npm"),
+    }
+    scan = normalize_osv(_osv_payload(records), database_modified_ms=1_000)
+    actual = {(item.rule_id, item.package, item.ecosystem) for item in scan.findings}
+    true_positives = len(actual & expected)
+    assert true_positives / len(actual) == 1.0
+    assert true_positives / len(expected) == 1.0
+    assert len(scan.findings) == 3
+    assert len({item.fingerprint for item in scan.findings}) == 3
+    assert all(ARBITRARY not in repr(item) and SECRET not in repr(item) for item in scan.findings)
+    unsupported = normalize_osv(
+        _osv_payload([("x", "Unknown-Eco", "1", "GHSA-1111-2222-3333")]), database_modified_ms=1_000
+    )
+    assert unsupported.findings[0].ecosystem is None
+    assert "osv_unsupported_ecosystem" in unsupported.coverage.limitations
+    stale = normalize_osv(_osv_payload(records), database_modified_ms=1, now_ms=10**13)
+    assert "osv_database_stale" in stale.coverage.limitations
+
+
+def test_osv_runtime_launches_staged_binary_and_database(tmp_path: Path) -> None:
+    from eis.core.verification import VerifiedDatabase, tree_sha256
+    from eis.core.verification_runtime import osv_normalizer, staged_osv_runner_factory
+
+    fixture = _Fixture(tmp_path)
+    database = tmp_path / "osv-db"
+    database.mkdir()
+    (database / "index.json").write_text('{"version": 1}')
+    digest = tree_sha256(database)
+    output = _osv_payload([("lodash", "npm", "4.17.20", "GHSA-aaaa-bbbb-cccc")])
+
+    class Gateway:
+        def __init__(self) -> None:
+            self.profile = None
+            self.calls = 0
+
+        def run_profile(self, project_id, profile_id, *, principal, profile_override=None):
+            self.calls += 1
+            self.profile = profile_override
+            return _execution(output)
+
+    gateway = Gateway()
+    with VerifiedDatabase(database, digest) as staged_database:
+        verifier = ScannerVerifier(
+            runner_factory=staged_osv_runner_factory(gateway, fixture.config(), staged_database),
+            policy=fixture.policy,
+            store=fixture.store,
+            config=fixture.config(),
+            normalizer=osv_normalizer(database),
+            scanner_id="osv-scanner",
+            profile_id="osv-scanner",
+        )
+        record = verifier.run("demo", now_ms=fixture.now)
+        assert gateway.profile is not None
+        argv = gateway.profile.argv
+        assert argv[0] != str(fixture.binary)
+        assert Path(argv[0]).name == fixture.binary.name
+        assert str(staged_database) in argv
+        assert str(database) not in argv
+        staged_binary = Path(argv[0])
+    assert record.status == "completed"
+    assert record.finding_count == 1
+    finding = fixture.store.list_findings(record.run_id)[0]
+    assert finding.package == "lodash" and finding.ecosystem == "npm"
+    assert finding.advisory_id == "GHSA-aaaa-bbbb-cccc"
+    assert not staged_binary.parent.exists()
+    assert not staged_database.parent.exists()
+
+
+def test_osv_database_replacement_and_approval(tmp_path: Path) -> None:
+    from eis.core.verification import VerifiedDatabase, tree_sha256
+
+    database = tmp_path / "osv-db"
+    database.mkdir()
+    (database / "index.json").write_text('{"version": 1}')
+    digest = tree_sha256(database)
+    with VerifiedDatabase(database, digest) as staged:
+        (staged / "index.json").write_text("tampered")
+        holder = VerifiedDatabase(database, digest)
+        with pytest.raises(VerificationError) as exc:
+            holder.verify_staged()
+        assert exc.value.code == "database_unverified"
+    with pytest.raises(VerificationError) as exc:
+        VerifiedDatabase(database, "f" * 64).__enter__()
+    assert exc.value.code == "database_unapproved"
+    with pytest.raises(VerificationError) as exc:
+        VerifiedDatabase(tmp_path / "missing", digest).__enter__()
+    assert exc.value.code == "database_unavailable"
+
+
+def test_staging_cleanup_failure_is_reported_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from eis.core.verification import (
+        VerifiedDatabase,
+        VerifiedScanner,
+        tree_sha256,
+    )
+
+    fixture = _Fixture(tmp_path)
+    original_rmtree = shutil.rmtree
+    leftovers: list[Path] = []
+    monkeypatch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
+    with (
+        pytest.raises(VerificationError) as exc,
+        VerifiedScanner(fixture.binary, fixture.digest) as scanner,
+    ):
+        leftovers.append(scanner.stage().parent)
+    assert exc.value.code == "cleanup_failed"
+    database = tmp_path / "db"
+    database.mkdir()
+    (database / "x.json").write_text("{}")
+    digest = tree_sha256(database)
+    with (
+        pytest.raises(VerificationError) as exc,
+        VerifiedDatabase(database, digest) as staged,
+    ):
+        leftovers.append(staged.parent)
+    assert exc.value.code == "cleanup_failed"
+    monkeypatch.undo()
+    for leftover in leftovers:
+        original_rmtree(leftover, ignore_errors=True)
+        assert not leftover.exists()
