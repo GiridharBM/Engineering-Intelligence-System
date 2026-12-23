@@ -113,7 +113,7 @@ def _coverage_from_json(value: str) -> Coverage:
 def _validate_finding(finding: Finding) -> None:
     if not isinstance(finding, Finding):
         raise ValueError("invalid_finding")
-    if finding.scanner not in {"gitleaks", "semgrep", "osv-scanner"}:
+    if finding.scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy"}:
         raise ValueError("invalid_finding")
     _safe_text(finding.rule_id, _RULE_RE, "invalid_finding")
     if finding.severity not in _SEVERITIES:
@@ -162,7 +162,7 @@ class SqliteVerificationStore:
             raise ValueError("invalid_run")
         _safe_text(start.run_id, _RUN_RE, "invalid_run")
         _safe_text(start.project_id, _PROJECT_RE, "invalid_project")
-        if start.scanner_id not in {"gitleaks", "semgrep", "osv-scanner"}:
+        if start.scanner_id not in {"gitleaks", "semgrep", "osv-scanner", "trivy"}:
             raise ValueError("invalid_scanner")
         _safe_text(start.scanner_sha256, _HASH_RE, "invalid_scanner")
         _safe_text(start.profile_id, _PROFILE_RE, "invalid_profile")

@@ -342,7 +342,7 @@ def test_migration_upgrade_from_0013_preserves_existing_data(tmp_path: Path) -> 
         engine.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0033_osv_scanner"
+            "0034_trivy_scanner"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 0

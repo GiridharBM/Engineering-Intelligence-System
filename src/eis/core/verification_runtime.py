@@ -37,6 +37,7 @@ from eis.core.verification import (
     database_modified_ms,
     normalize_osv,
     normalize_semgrep,
+    normalize_trivy,
     verify_scanner_binary,
 )
 from eis.policy import (
@@ -50,6 +51,7 @@ from eis.policy import (
 GITLEAKS_PROFILE_ID = "gitleaks"
 SEMGREP_PROFILE_ID = "semgrep"
 OSV_PROFILE_ID = "osv-scanner"
+TRIVY_PROFILE_ID = "trivy"
 GITLEAKS_ENV_ALLOWLIST = frozenset({"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
 
 
@@ -213,6 +215,65 @@ def osv_normalizer(database_path: Path) -> Callable[[bytes], NormalizedScan]:
     return normalize
 
 
+def trivy_profile(config: GitleaksConfig, database_path: Path) -> CommandProfile:
+    """Fixed offline Trivy filesystem vulnerability argv against a local DB."""
+    if not isinstance(config, GitleaksConfig) or not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    database = Path(database_path)
+    if not database.is_absolute() or not database.is_dir() or database.is_symlink():
+        raise VerificationError("database_unapproved")
+    if not (database / "db" / "trivy.db").is_file():
+        raise VerificationError("database_layout_invalid")
+    return CommandProfile(
+        profile_id=TRIVY_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "fs",
+            "--format",
+            "json",
+            "--scanners",
+            "vuln",
+            "--offline-scan",
+            "--skip-db-update",
+            "--skip-check-update",
+            "--skip-java-db-update",
+            "--no-progress",
+            "--cache-dir",
+            str(database),
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
+def trivy_normalizer(database_path: Path) -> Callable[[bytes], NormalizedScan]:
+    modified = database_modified_ms(Path(database_path))
+
+    def normalize(payload: bytes) -> NormalizedScan:
+        return normalize_trivy(payload, database_modified_ms=modified)
+
+    return normalize
+
+
+def staged_trivy_runner_factory(
+    gateway: ProfileOverrideRunner, config: GitleaksConfig, staged_database: Path
+) -> Callable[[Path], ProfileRunner]:
+    def factory(staged: Path) -> ProfileRunner:
+        staged_config = GitleaksConfig(
+            executable=staged,
+            approved_sha256=config.approved_sha256,
+            max_output_bytes=config.max_output_bytes,
+            timeout_seconds=config.timeout_seconds,
+        )
+        return GatewayProfileRunner(gateway, trivy_profile(staged_config, staged_database))
+
+    return factory
+
+
 def staged_osv_runner_factory(
     gateway: ProfileOverrideRunner, config: GitleaksConfig, staged_database: Path
 ) -> Callable[[Path], ProfileRunner]:
@@ -264,7 +325,7 @@ class ScannerVerifier:
     ) -> None:
         if (runner is None) == (runner_factory is None):
             raise VerificationError("invalid_config")
-        if scanner_id not in {"gitleaks", "semgrep", "osv-scanner"}:
+        if scanner_id not in {"gitleaks", "semgrep", "osv-scanner", "trivy"}:
             raise VerificationError("invalid_config")
         self._runner = runner
         self._runner_factory = runner_factory

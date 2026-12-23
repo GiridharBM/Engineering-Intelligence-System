@@ -340,7 +340,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0033_osv_scanner"
+            == "0034_trivy_scanner"
         )
         tables = {
             row[0]
@@ -613,3 +613,146 @@ def test_staging_cleanup_failure_is_reported_safely(
     for leftover in leftovers:
         original_rmtree(leftover, ignore_errors=True)
         assert not leftover.exists()
+
+
+def _trivy_database(tmp_path: Path) -> tuple[Path, str]:
+    from eis.core.verification import tree_sha256
+
+    database = tmp_path / "trivy-cache"
+    (database / "db").mkdir(parents=True)
+    (database / "db" / "trivy.db").write_bytes(b"pinned-vulnerability-db")
+    (database / "db" / "metadata.json").write_text('{"Version": 2}')
+    return database, tree_sha256(database)
+
+
+def test_trivy_corpus_precision_recall_and_sentinels() -> None:
+    from eis.core.verification import normalize_trivy
+
+    def record(
+        package: str, advisory: str, severity: str, target: str = "package-lock.json"
+    ) -> dict:
+        return {
+            "Target": target,
+            "Class": "lang-pkgs",
+            "Type": "npm",
+            "Vulnerabilities": [
+                {
+                    "VulnerabilityID": advisory,
+                    "PkgName": package,
+                    "InstalledVersion": "1.0.0",
+                    "Severity": severity,
+                    "Title": ARBITRARY,
+                    "Description": SECRET,
+                    "PrimaryURL": f"https://example.invalid/{SECRET}",
+                }
+            ],
+        }
+
+    payload = json.dumps(
+        {
+            "Results": [
+                record("lodash", "CVE-2021-23337", "HIGH"),
+                record("lodash", "CVE-2021-23337", "HIGH"),
+                record("minimist", "CVE-2021-44906", "CRITICAL"),
+                record("mystery", "GHSA-1111-2222-3333", "MEDIUM", target="unknown-target"),
+            ]
+        }
+    ).encode()
+    expected = {
+        ("CVE-2021-23337", "lodash"),
+        ("CVE-2021-44906", "minimist"),
+        ("GHSA-1111-2222-3333", "mystery"),
+    }
+    scan = normalize_trivy(payload, database_modified_ms=1_000)
+    actual = {(item.rule_id, item.package) for item in scan.findings}
+    assert len(actual & expected) / len(actual) == 1.0
+    assert len(actual & expected) / len(expected) == 1.0
+    assert len(scan.findings) == 3
+    assert len({item.fingerprint for item in scan.findings}) == 3
+    assert all(
+        item.scanner == "trivy" and item.title == "Vulnerable dependency" for item in scan.findings
+    )
+    assert all(ARBITRARY not in repr(item) and SECRET not in repr(item) for item in scan.findings)
+    stale = normalize_trivy(payload, database_modified_ms=1, now_ms=10**13)
+    assert "trivy_database_stale" in stale.coverage.limitations
+
+
+def test_trivy_runtime_launches_staged_binary_and_database(tmp_path: Path) -> None:
+    from eis.core.verification import VerifiedDatabase
+    from eis.core.verification_runtime import staged_trivy_runner_factory, trivy_normalizer
+
+    fixture = _Fixture(tmp_path)
+    database, digest = _trivy_database(tmp_path)
+    output = json.dumps(
+        {
+            "Results": [
+                {
+                    "Target": "package-lock.json",
+                    "Type": "npm",
+                    "Vulnerabilities": [
+                        {
+                            "VulnerabilityID": "CVE-2021-23337",
+                            "PkgName": "lodash",
+                            "InstalledVersion": "4.17.20",
+                            "Severity": "HIGH",
+                        }
+                    ],
+                }
+            ]
+        }
+    ).encode()
+
+    class Gateway:
+        def __init__(self) -> None:
+            self.profile = None
+
+        def run_profile(self, project_id, profile_id, *, principal, profile_override=None):
+            self.profile = profile_override
+            return _execution(output)
+
+    gateway = Gateway()
+    with VerifiedDatabase(database, digest) as staged_database:
+        verifier = ScannerVerifier(
+            runner_factory=staged_trivy_runner_factory(gateway, fixture.config(), staged_database),
+            policy=fixture.policy,
+            store=fixture.store,
+            config=fixture.config(),
+            normalizer=trivy_normalizer(database),
+            scanner_id="trivy",
+            profile_id="trivy",
+        )
+        record = verifier.run("demo", now_ms=fixture.now)
+        assert gateway.profile is not None
+        argv = gateway.profile.argv
+        assert argv[0] != str(fixture.binary)
+        assert str(staged_database) in argv
+        assert str(database) not in argv
+        for flag in (
+            "fs",
+            "--offline-scan",
+            "--skip-db-update",
+            "--skip-check-update",
+            "--no-progress",
+        ):
+            assert flag in argv
+        staged_binary = Path(argv[0])
+    assert record.status == "completed" and record.finding_count == 1
+    finding = fixture.store.list_findings(record.run_id)[0]
+    assert finding.package == "lodash" and finding.ecosystem == "npm"
+    assert not staged_binary.parent.exists()
+    assert not staged_database.parent.exists()
+
+
+def test_trivy_database_layout_and_approval(tmp_path: Path) -> None:
+    from eis.core.verification import TrivyAdapter, VerifiedDatabase
+
+    empty = tmp_path / "empty-cache"
+    empty.mkdir()
+    with pytest.raises(VerificationError) as exc:
+        TrivyAdapter(database_path=empty)
+    assert exc.value.code == "database_layout_invalid"
+    database, digest = _trivy_database(tmp_path)
+    assert TrivyAdapter(database_path=database).scanner_id == "trivy"
+    with pytest.raises(VerificationError) as exc:
+        VerifiedDatabase(database, "f" * 64).__enter__()
+    assert exc.value.code == "database_unapproved"
