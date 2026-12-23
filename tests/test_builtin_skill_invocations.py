@@ -990,7 +990,7 @@ def test_restart_append_only_migration_and_registry_semantics_preserved(
             command.upgrade(config, "head")
         with migrated.connect() as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-                "0034_trivy_scanner"
+                "0035_pytest_runner"
             )
             tables_after = {
                 row[0]

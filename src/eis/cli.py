@@ -185,9 +185,13 @@ from eis.core.verification import (
     VerifiedScanner,
 )
 from eis.core.verification_runtime import (
+    GatewayProfileRunner,
     GitleaksConfig,
+    PytestConfig,
+    PytestVerifier,
     ScannerVerifier,
     osv_normalizer,
+    pytest_profile,
     semgrep_normalizer,
     staged_gitleaks_runner_factory,
     staged_osv_runner_factory,
@@ -3300,6 +3304,12 @@ def verify(
         if not executable or not approved or not database_path or not database_digest:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
+    elif scanner == "pytest":
+        executable = os.environ.get("EIS_PYTEST_PYTHON")
+        approved = os.environ.get("EIS_PYTEST_PYTHON_SHA256")
+        if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
     else:
         executable = os.environ.get("EIS_GITLEAKS_PATH")
         approved = os.environ.get("EIS_GITLEAKS_SHA256")
@@ -3370,6 +3380,29 @@ def verify(
                     profile_id="trivy",
                 )
                 record = verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "pytest":
+            assert executable is not None and approved is not None
+            pytest_verifier = PytestVerifier(
+                runner_factory=lambda exe, report_path: GatewayProfileRunner(
+                    gateway,
+                    pytest_profile(
+                        PytestConfig(
+                            executable=exe,
+                            approved_sha256=approved,
+                            timeout_seconds=timeout_seconds,
+                        ),
+                        report_path,
+                    ),
+                ),
+                policy=policy,
+                store=store,
+                config=PytestConfig(
+                    executable=Path(executable),
+                    approved_sha256=approved,
+                    timeout_seconds=timeout_seconds,
+                ),
+            )
+            record = pytest_verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3385,25 +3418,36 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
-    limitations = set(record.coverage.limitations) if record.coverage is not None else set()
-    blocking = {
-        "osv_database_stale",
-        "osv_database_freshness_unknown",
-        "osv_unsupported_ecosystem",
-        "osv_no_manifests",
-        "semgrep_errors",
-        "scanner_output_truncated",
-        "trivy_database_stale",
-        "trivy_database_freshness_unknown",
-        "trivy_unsupported_ecosystem",
-        "trivy_no_targets",
-    }
-    passed = (
-        record.status == "completed"
-        and record.coverage is not None
-        and not record.coverage.truncated
-        and not (limitations & blocking)
-    )
+    if scanner == "pytest":
+        tests = store.get_test_results(record.run_id)
+        if tests is not None:
+            typer.echo(
+                f"tests total={tests.total} passed={tests.passed} failed={tests.failed} "
+                f"errors={tests.errors} skipped={tests.skipped} "
+                f"duration_ms={tests.duration_ms}"
+            )
+        # Only real, complete passing test evidence counts as a pass.
+        passed = record.status == "completed" and record.reason_code == "tests_passed"
+    else:
+        limitations = set(record.coverage.limitations) if record.coverage is not None else set()
+        blocking = {
+            "osv_database_stale",
+            "osv_database_freshness_unknown",
+            "osv_unsupported_ecosystem",
+            "osv_no_manifests",
+            "semgrep_errors",
+            "scanner_output_truncated",
+            "trivy_database_stale",
+            "trivy_database_freshness_unknown",
+            "trivy_unsupported_ecosystem",
+            "trivy_no_targets",
+        }
+        passed = (
+            record.status == "completed"
+            and record.coverage is not None
+            and not record.coverage.truncated
+            and not (limitations & blocking)
+        )
     typer.echo(f"pass={str(passed).lower()}")
     if not passed:
         raise typer.Exit(1)
