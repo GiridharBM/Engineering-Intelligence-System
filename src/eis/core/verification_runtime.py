@@ -58,6 +58,48 @@ SEMGREP_PROFILE_ID = "semgrep"
 OSV_PROFILE_ID = "osv-scanner"
 TRIVY_PROFILE_ID = "trivy"
 PYTEST_PROFILE_ID = "pytest"
+NODE_TEST_PROFILE_ID = "node-test"
+
+
+@dataclass(frozen=True)
+class NodeTestConfig:
+    executable: Path
+    approved_sha256: str
+    max_output_bytes: int = 4 * 1024 * 1024
+    timeout_seconds: int = 600
+
+
+def node_test_profile(config: NodeTestConfig, report_path: Path) -> CommandProfile:
+    """Fixed `node --test` argv using the built-in JUnit reporter.
+
+    Supported contract: Node.js >= 20 with the built-in test runner. No
+    package-manager command, script name or dependency installation is used;
+    installed dependencies are trusted operator state (documented in ADR-094).
+    """
+    if not isinstance(config, NodeTestConfig):
+        raise VerificationError("invalid_config")
+    if not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    report = Path(report_path)
+    if not report.is_absolute() or report.exists():
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=NODE_TEST_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "--test",
+            "--test-reporter=junit",
+            "--test-reporter-destination",
+            str(report),
+            "--no-warnings",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
 
 
 @dataclass(frozen=True)
@@ -577,11 +619,15 @@ class PytestVerifier:
         policy: PolicyService,
         store: VerificationStore,
         config: PytestConfig,
+        runner_kind: str = "pytest",
     ) -> None:
+        if runner_kind not in {"pytest", "node-test"}:
+            raise VerificationError("invalid_config")
         self._runner_factory = runner_factory
         self._policy = policy
         self._store = store
         self._config = config
+        self._runner_kind = runner_kind
 
     def run(
         self,
@@ -622,9 +668,11 @@ class PytestVerifier:
             VerificationRunStart(
                 run_id=run_id,
                 project_id=project_id,
-                scanner_id="pytest",
+                scanner_id=self._runner_kind,
                 scanner_sha256=digest or self._config.approved_sha256,
-                profile_id=PYTEST_PROFILE_ID,
+                profile_id=(
+                    PYTEST_PROFILE_ID if self._runner_kind == "pytest" else NODE_TEST_PROFILE_ID
+                ),
                 principal=principal,
                 policy_decision_id=decision.decision_id,
                 policy_version=decision.policy_version,
@@ -704,6 +752,17 @@ class PytestVerifier:
             status, reason = "unavailable", "isolation_unavailable"
         elif report_error is not None:
             status, reason = "failed", report_error
+        elif self._runner_kind == "node-test":
+            if tests is None or tests.total == 0:
+                status, reason = "failed", "no_tests"
+            elif tests.failed or tests.errors:
+                status, reason = "failed", "tests_failed"
+            elif tests.total == tests.skipped:
+                status, reason = "failed", "all_tests_skipped"
+            elif exit_code != 0:
+                status, reason = "failed", "runner_failed"
+            else:
+                status, reason = "completed", "tests_passed"
         elif exit_code == 5:
             status, reason = "failed", "no_tests_collected"
         elif exit_code == 2:

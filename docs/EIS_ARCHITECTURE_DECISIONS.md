@@ -104,6 +104,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-091 | OSV-Scanner adapter: pinned binary and database digests, offline execution, dependency findings | Accepted |
 | ADR-092 | Trivy adapter: pinned binary and cache-layout database, offline filesystem scans, dependency findings | Accepted |
 | ADR-093 | Bounded pytest verification: approved interpreter identity, confined JUnit evidence and structured test-result ledger | Accepted |
+| ADR-094 | Bounded Node.js test verification through the built-in test runner and the shared structured ledger | Accepted |
 
 ---
 
@@ -1459,6 +1460,25 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **CLI.** `eis verify <project_id> --scanner pytest` prints only safe metadata/counts; `pass=true` requires `completed` with `tests_passed`.
 
 **Consequences.** Python test verification now shares the scanner framework and ledger. Node, Flutter, Java and container runners remain later M7 slices.
+
+---
+
+## ADR-094 — Bounded Node.js test verification
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7 continues with Node.js. The project must not run package scripts or install dependencies, and the evidence must fit the existing structured test-result ledger.
+
+**Decision.**
+- **Runner contract.** Node.js >= 20's built-in `node --test` runner with the built-in JUnit reporter. No `npm`/`pnpm`/`yarn` command, script name or dependency installation is used, and no caller arguments are accepted.
+- **Ledger migration `0036`.** The append-only verification tables are widened to admit `pytest` and `node-test` (canonical ledger ID `node-test`); the `0035` test-results table is preserved and keeps referencing the rebuilt outcomes table. Historical migrations are untouched.
+- **Approved executable identity.** `EIS_NODE_PATH` and `EIS_NODE_SHA256` are required. The digest is verified and identity rechecked before and after execution; unsupported Node versions or incompatible reporter flags fail closed as invalid output, never a pass.
+- **Fixed profile.** `--test --test-reporter=junit --test-reporter-destination <fresh EIS path> --no-warnings .` through `ExecutionGateway` with registered roots, recorded `project.verify` policy, integrity checks and T2-for-untrusted. The report path is fresh, outside the project, and removed on every path with `cleanup_failed` reporting. Network access is not added; untrusted project code requires T2 (network-disabled container).
+- **Evidence.** JUnit XML is parsed by the shared bounded, DTD/entity-free parser. Only counts and duration persist. Exit mapping: 0 passes only with real non-skipped evidence; failures/errors, all-skipped, empty, malformed, truncated, missing or inconsistent reports never pass. Terminal outcome, counts and content-free audit commit atomically; interrupted runs need explicit `verification_unverified` recovery and are never re-executed.
+- **Trust boundaries.** The approved Node runtime and already-installed project dependencies are trusted operator state; `node_modules` is not installed or modified by EIS. Project test code executes inside the gateway isolation.
+- **CLI.** `eis verify <project_id> --scanner node` prints safe metadata only and preserves scanner/pytest/findings/run-status behavior.
+
+**Consequences.** Node.js test verification shares the verification framework and ledger. Flutter, Java and container runners, readiness reports and accepted-risk workflows remain later M7 slices.
 
 ---
 

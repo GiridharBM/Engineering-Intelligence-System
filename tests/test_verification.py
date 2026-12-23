@@ -305,7 +305,7 @@ def test_cli_privacy_and_unavailable_scanner(
     assert result.exit_code == 1
     assert "verification_error: scanner_unavailable" in result.output
     assert SECRET not in result.output
-    unsupported = runner.invoke(app, ["verify", "demo", "--scanner", "trivy"])
+    unsupported = runner.invoke(app, ["verify", "demo", "--scanner", "bandit"])
     assert unsupported.exit_code == 1
     assert "scanner_unsupported" in unsupported.output
     semgrep = runner.invoke(app, ["verify", "demo", "--scanner", "semgrep"])
@@ -340,7 +340,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0035_pytest_runner"
+            == "0036_node_test_runner"
         )
         tables = {
             row[0]

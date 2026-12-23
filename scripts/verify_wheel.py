@@ -58,6 +58,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0033_osv_scanner.py",
     "eis/storage/migrations/versions/0034_trivy_scanner.py",
     "eis/storage/migrations/versions/0035_pytest_runner.py",
+    "eis/storage/migrations/versions/0036_node_test_runner.py",
     "eis/core/verification.py",
     "eis/core/egress.py",
     "eis/storage/egress_ledger.py",

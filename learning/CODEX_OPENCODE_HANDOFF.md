@@ -2041,3 +2041,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** Node/Flutter/Java/container runners, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 sixth slice: bounded Node.js test verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read the roadmap, ADRs 089-093, the verification framework, the pytest implementation, `ExecutionGateway`, T2 isolation and the ledger. Chose Node.js >= 20's built-in `node --test` runner with its built-in JUnit reporter so no package-manager command, project script or dependency installation is needed and the existing bounded JUnit parser can be reused.
+
+**Implemented:** `NodeTestConfig`/`node_test_profile` (fixed argv `--test --test-reporter=junit --test-reporter-destination <fresh EIS path> --no-warnings .`, bounded output/timeout, minimal env). Migration `0036_node_test_runner` widens the append-only ledger allowlist to `pytest` and `node-test` while preserving all records and the `0035` test-results table; storage accepts `node-test`. The shared `PytestVerifier` is generalized with `runner_kind` (canonical ledger ID `node-test`), accurate Node exit mapping (0 passes only with real non-skipped evidence; failures/errors, all-skipped, empty, inconsistent, malformed, truncated or missing reports never pass), audit-atomic persistence and explicit recovery. CLI adds `eis verify <project_id> --scanner node` with `EIS_NODE_PATH`/`EIS_NODE_SHA256`. A proven defect was fixed: the verify scanner allowlist still accepted only gitleaks/semgrep, making the OSV, Trivy and pytest branches unreachable.
+
+**Tests and docs:** new `tests/test_node_verification.py` (4 tests) covers evidence mapping, inconsistent exit/report combinations, skipped-only and empty suites, malformed/entity reports, unapproved and missing executables, policy denial, CLI unavailable configuration and the fixed profile. Added ADR-094 and updated the roadmap, schema, security architecture, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** full `pytest -q` -> **808 passed, 12 skipped, 1 warning** after the stale scanner assertion was corrected (the previous run was 807 passed with that one stale test; POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `tests/test_verification.py` -> **30 passed**; `tests/test_node_verification.py` -> **4 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 220 files already formatted; `mypy src` -> 129 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit and wheel verification run before the commit.
+
+**Trust boundaries:** the approved Node runtime and already-installed project dependencies are trusted operator state; EIS never runs npm/pnpm/yarn or installs/modifies `node_modules`. Project test code executes inside the gateway isolation; untrusted projects require T2 and fail closed when unavailable. The JUnit report is outside the project in a fresh EIS path.
+
+**Remaining M7:** Flutter/Java/container runners, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

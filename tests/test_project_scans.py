@@ -93,7 +93,7 @@ def test_migration_upgrade_from_0010_preserves_roots_and_adds_history(tmp_path: 
 
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0035_pytest_runner"
+            "0036_node_test_runner"
         )
         assert connection.execute("SELECT project_id FROM project_roots").fetchone()[0] == ROOT_ID
         assert connection.execute("SELECT COUNT(*) FROM project_scan_settings").fetchone()[0] == 0
