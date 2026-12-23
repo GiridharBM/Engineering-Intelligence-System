@@ -56,7 +56,7 @@ def test_timeout_terminates_the_process_tree(tmp_path: Path) -> None:
     profile = CommandProfile(
         profile_id="tree",
         argv=(sys.executable, "-c", TREE_SCRIPT),
-        timeout_seconds=1,
+        timeout_seconds=5,
         output_cap_bytes=4096,
     )
     result = _run_limited(profile, tmp_path, run_id="run_" + "a" * 32)

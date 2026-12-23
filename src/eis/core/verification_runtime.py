@@ -1,0 +1,336 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Gitleaks verification through the execution gateway and run ledger (ADR-089).
+
+The scanner binary must match an operator-approved digest, the fixed Gitleaks
+profile runs only for a registered project through the existing
+`ExecutionGateway` (policy, integrity, T1/T2 routing), and the binary identity
+is rechecked immediately before and after launch. Raw scanner output stays in
+memory, is normalized once, and is then discarded; only safe metadata and
+normalized findings reach the ledger.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from eis.core.audit_chain import AuditIntegrityError
+from eis.core.execution import CommandProfile, ExecutionResult
+from eis.core.policy_service import PolicyService
+from eis.core.verification import (
+    Coverage,
+    GitleaksAdapter,
+    VerificationError,
+    VerificationOutcome,
+    VerificationRunRecord,
+    VerificationRunStart,
+    VerificationStore,
+    VerifiedScanner,
+    classify_scanner_exit,
+    verify_scanner_binary,
+)
+from eis.policy import (
+    Action,
+    PolicyContext,
+    PolicyRequest,
+    Principal,
+    Resource,
+)
+
+GITLEAKS_PROFILE_ID = "gitleaks"
+GITLEAKS_ENV_ALLOWLIST = frozenset({"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"})
+
+
+class ProfileRunner(Protocol):
+    def run_profile(
+        self, project_id: str, profile_id: str, *, principal: str
+    ) -> ExecutionResult: ...
+
+
+class ProfileOverrideRunner(Protocol):
+    def run_profile(
+        self,
+        project_id: str,
+        profile_id: str,
+        *,
+        principal: str,
+        profile_override: CommandProfile | None = None,
+    ) -> ExecutionResult: ...
+
+
+class GatewayProfileRunner:
+    """Run one run-scoped fixed profile through the existing gateway."""
+
+    def __init__(self, gateway: ProfileOverrideRunner, profile: CommandProfile) -> None:
+        self._gateway = gateway
+        self._profile = profile
+
+    def run_profile(self, project_id: str, profile_id: str, *, principal: str) -> ExecutionResult:
+        return self._gateway.run_profile(
+            project_id,
+            profile_id,
+            principal=principal,
+            profile_override=self._profile,
+        )
+
+
+def staged_gitleaks_runner_factory(
+    gateway: ProfileOverrideRunner, config: GitleaksConfig
+) -> Callable[[Path], ProfileRunner]:
+    """Build a runner bound to the staged verified bytes for each run."""
+
+    def factory(staged: Path) -> ProfileRunner:
+        staged_config = GitleaksConfig(
+            executable=staged,
+            approved_sha256=config.approved_sha256,
+            max_output_bytes=config.max_output_bytes,
+            timeout_seconds=config.timeout_seconds,
+        )
+        return GatewayProfileRunner(gateway, gitleaks_profile(staged_config))
+
+    return factory
+
+
+@dataclass(frozen=True)
+class GitleaksConfig:
+    executable: Path
+    approved_sha256: str
+    max_output_bytes: int = 8 * 1024 * 1024
+    timeout_seconds: int = 300
+
+
+def gitleaks_profile(config: GitleaksConfig) -> CommandProfile:
+    """Fixed scanner argv: no caller- or model-supplied executable or arguments."""
+    if not isinstance(config, GitleaksConfig):
+        raise VerificationError("invalid_config")
+    if not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=GITLEAKS_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "detect",
+            "--no-banner",
+            "--redact",
+            "--exit-code",
+            "0",
+            "--report-format",
+            "json",
+            "--report-path",
+            "-",
+            "--source",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
+class GitleaksVerifier:
+    """One bounded Gitleaks run with an audited ledger lifecycle."""
+
+    def __init__(
+        self,
+        *,
+        runner: ProfileRunner | None = None,
+        runner_factory: Callable[[Path], ProfileRunner] | None = None,
+        policy: PolicyService,
+        store: VerificationStore,
+        config: GitleaksConfig,
+    ) -> None:
+        if (runner is None) == (runner_factory is None):
+            raise VerificationError("invalid_config")
+        self._runner = runner
+        self._runner_factory = runner_factory
+        self._policy = policy
+        self._store = store
+        self._config = config
+
+    def run(
+        self,
+        project_id: str,
+        *,
+        principal: str = "agent:eis.primary",
+        actor: str = "system",
+        now_ms: int | None = None,
+    ) -> VerificationRunRecord:
+        if not isinstance(project_id, str):
+            raise VerificationError("invalid_project")
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        run_id = f"vrun_{uuid.uuid4().hex}"
+        digest: str | None = None
+        scanner_error: str | None = None
+        try:
+            digest = verify_scanner_binary(self._config.executable, self._config.approved_sha256)
+        except VerificationError as exc:
+            scanner_error = exc.code
+
+        try:
+            actor_principal = Principal.parse(principal)
+        except Exception:  # noqa: BLE001 - fail closed with a safe code
+            raise VerificationError("invalid_principal") from None
+        try:
+            decision = self._policy.evaluate(
+                PolicyRequest(
+                    principal=actor_principal,
+                    action=Action("security.scan"),
+                    resource=Resource("project", identifier=project_id),
+                    context=PolicyContext(source="agent"),
+                )
+            )
+        except AuditIntegrityError:
+            raise
+        except Exception:  # noqa: BLE001 - invalid project or policy input
+            raise VerificationError("invalid_project") from None
+        if scanner_error is None and decision.effect != "allow":
+            scanner_error = "policy_denied"
+
+        self._store.record_start(
+            VerificationRunStart(
+                run_id=run_id,
+                project_id=project_id,
+                scanner_id="gitleaks",
+                scanner_sha256=digest or self._config.approved_sha256,
+                profile_id=GITLEAKS_PROFILE_ID,
+                principal=principal,
+                policy_decision_id=decision.decision_id,
+                policy_version=decision.policy_version,
+                policy_hash=decision.policy_hash,
+                max_output_bytes=self._config.max_output_bytes,
+                timeout_seconds=self._config.timeout_seconds,
+                started_at_ms=now,
+            ),
+            actor=actor,
+        )
+
+        if scanner_error is not None:
+            return self._store.record_terminal(
+                _outcome(
+                    run_id,
+                    status="unavailable",
+                    reason=scanner_error,
+                    coverage=Coverage(limitations=("scanner_not_executed",)),
+                    output=None,
+                    findings=(),
+                    ended=now + 1,
+                ),
+                actor=actor,
+            )
+
+        changed = False
+        result: ExecutionResult | None = None
+        with VerifiedScanner(self._config.executable, self._config.approved_sha256) as scanner:
+            # Launch the protected staged copy of the verified bytes, never the
+            # replaceable original pathname.
+            staged = scanner.stage()
+            active = (
+                self._runner_factory(staged) if self._runner_factory is not None else self._runner
+            )
+            assert active is not None
+            result = active.run_profile(project_id, GITLEAKS_PROFILE_ID, principal=principal)
+            try:
+                scanner.verify_staged()
+            except VerificationError:
+                changed = True
+
+        assert result is not None
+        raw = result.stdout
+        output_bytes = len(raw)
+        output_sha256 = hashlib.sha256(raw).hexdigest()
+        if changed:
+            terminal = _outcome(
+                run_id,
+                status="failed",
+                reason="scanner_changed",
+                coverage=Coverage(truncated=result.truncated, limitations=("result_discarded",)),
+                output=(output_sha256, output_bytes),
+                findings=(),
+                ended=now + 2,
+            )
+            del raw
+            return self._store.record_terminal(terminal, actor=actor)
+
+        execution = classify_scanner_exit(
+            result.exit_code, timed_out=result.timed_out, truncated=result.truncated
+        )
+        limitations: list[str] = ["gitleaks_reports_no_file_coverage"]
+        if result.truncated:
+            limitations.append("scanner_output_truncated")
+        if result.status != "success" or execution != "completed":
+            if result.error_code == "isolation_unavailable":
+                status, reason = "unavailable", "isolation_unavailable"
+            elif result.error_code in {"executable_unavailable", "profile_unavailable"}:
+                status, reason = "unavailable", result.error_code
+            else:
+                status, reason = "failed", result.error_code or execution
+            terminal = _outcome(
+                run_id,
+                status=status,
+                reason=reason,
+                coverage=Coverage(truncated=result.truncated, limitations=tuple(limitations)),
+                output=(output_sha256, output_bytes),
+                findings=(),
+                ended=now + 2,
+            )
+            del raw
+            return self._store.record_terminal(terminal, actor=actor)
+
+        try:
+            findings = GitleaksAdapter().normalize(raw, evidence_prefix=run_id)
+        except VerificationError as exc:
+            terminal = _outcome(
+                run_id,
+                status="failed",
+                reason=exc.code,
+                coverage=Coverage(truncated=False, limitations=tuple(limitations)),
+                output=(output_sha256, output_bytes),
+                findings=(),
+                ended=now + 2,
+            )
+            del raw
+            return self._store.record_terminal(terminal, actor=actor)
+        del raw
+        return self._store.record_terminal(
+            _outcome(
+                run_id,
+                status="completed",
+                reason="completed",
+                coverage=Coverage(truncated=result.truncated, limitations=tuple(limitations)),
+                output=(output_sha256, output_bytes),
+                findings=findings,
+                ended=now + 2,
+            ),
+            actor=actor,
+        )
+
+
+def _outcome(
+    run_id: str,
+    *,
+    status: str,
+    reason: str,
+    coverage: Coverage,
+    output: tuple[str, int] | None,
+    findings: tuple[object, ...],
+    ended: int,
+) -> VerificationOutcome:
+    return VerificationOutcome(
+        run_id=run_id,
+        status=status,  # type: ignore[arg-type]
+        reason_code=reason,
+        coverage=coverage,
+        output_sha256=None if output is None else output[0],
+        output_bytes=None if output is None else output[1],
+        finding_count=len(findings),
+        findings=findings,  # type: ignore[arg-type]
+        ended_at_ms=ended,
+    )

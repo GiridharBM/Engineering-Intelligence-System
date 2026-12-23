@@ -178,6 +178,12 @@ from eis.core.synthesis import (
 )
 from eis.core.task_approval import RegisteredProjectWriteProposer
 from eis.core.timeline import TimelineEntry, TimelineError, build_timeline
+from eis.core.verification import VerificationError, VerificationRunRecord
+from eis.core.verification_runtime import (
+    GitleaksConfig,
+    GitleaksVerifier,
+    staged_gitleaks_runner_factory,
+)
 from eis.policy import (
     PolicyEngine,
     PolicyError,
@@ -205,6 +211,7 @@ from eis.storage.sessions import SessionTaskStore
 from eis.storage.skills import SkillPackageStore
 from eis.storage.synthesis import SqliteSynthesisStore
 from eis.storage.task_links import SqliteTaskLinkStore
+from eis.storage.verification import SqliteVerificationStore
 
 app = typer.Typer(no_args_is_help=True, help="Local-first engineering intelligence.")
 consent_app = typer.Typer(no_args_is_help=True, help="Manage durable provider consent.")
@@ -3216,6 +3223,143 @@ def backup_drill(
         f"artifacts={result.artifact_count} audit_events={result.audit_event_count} "
         f"migration_head={result.migration_head} duration_ms={result.duration_ms}"
     )
+
+
+def _verification_run_line(record: VerificationRunRecord) -> str:
+    coverage = record.coverage
+    limitations = (
+        ",".join(coverage.limitations) if coverage is not None and coverage.limitations else "none"
+    )
+    truncated = str(coverage.truncated).lower() if coverage is not None else "unknown"
+    return " ".join(
+        (
+            f"run_id={record.run_id}",
+            f"project_id={record.project_id}",
+            f"scanner={record.scanner_id}",
+            f"status={record.status}",
+            f"reason={record.reason_code or 'none'}",
+            f"findings={record.finding_count}",
+            f"scanned_files={coverage.scanned_files if coverage is not None else 'unknown'}",
+            f"skipped_files={coverage.skipped_files if coverage is not None else 'unknown'}",
+            f"coverage_truncated={truncated}",
+            f"limitations={limitations}",
+        )
+    )
+
+
+@app.command("verify")
+def verify(
+    project_id: str = typer.Argument(...),
+    scanner: str = typer.Option("gitleaks", "--scanner"),
+    principal: str = typer.Option("agent:eis.primary", "--principal"),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+    timeout_seconds: int = typer.Option(300, min=1, max=3600),
+) -> None:
+    """Run one fixed, digest-verified scanner for a registered project only."""
+    if scanner != "gitleaks":
+        typer.echo("verification_error: scanner_unsupported", err=True)
+        raise typer.Exit(1)
+    executable = os.environ.get("EIS_GITLEAKS_PATH")
+    approved = os.environ.get("EIS_GITLEAKS_SHA256")
+    if not executable or not approved:
+        typer.echo("verification_error: scanner_unavailable", err=True)
+        raise typer.Exit(1)
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    roots = {
+        record.project_id: Path(record.root_path) for record in _project_root_store(settings).list()
+    }
+    if project_id not in roots:
+        typer.echo("verification_error: project_not_registered", err=True)
+        raise typer.Exit(1)
+    policy = _skill_policy(policy_file)[0]
+    gateway = ExecutionGateway(
+        project_roots=roots,
+        trusted_projects=frozenset(),
+        backup_dir=settings.data_dir / "backups",
+        policy=policy,
+        approvals=ApprovalStore(database),
+        integrity=AuditChainStore(database),
+    )
+    config = GitleaksConfig(
+        executable=Path(executable),
+        approved_sha256=approved,
+        timeout_seconds=timeout_seconds,
+    )
+    verifier = GitleaksVerifier(
+        runner_factory=staged_gitleaks_runner_factory(gateway, config),
+        policy=policy,
+        store=SqliteVerificationStore(database),
+        config=config,
+    )
+    try:
+        record = verifier.run(project_id, principal=principal, actor="cli")
+    except AuditIntegrityError:
+        typer.echo("verification_error: audit_integrity_failure", err=True)
+        raise typer.Exit(1) from None
+    except VerificationError as exc:
+        typer.echo(f"verification_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(_verification_run_line(record))
+    passed = (
+        record.status == "completed"
+        and record.coverage is not None
+        and not record.coverage.truncated
+    )
+    typer.echo(f"pass={str(passed).lower()}")
+    if not passed:
+        raise typer.Exit(1)
+
+
+@app.command("findings")
+def findings(
+    project_id: str | None = typer.Option(None, "--project-id"),
+    limit: int = typer.Option(50, min=1, max=100),
+) -> None:
+    """Safe findings and run summaries; no raw scanner output or secrets."""
+    store = SqliteVerificationStore(default_database(load_settings(require_provider=False)))
+    try:
+        runs = store.list_runs(project_id=project_id, limit=limit)
+    except ValueError as exc:
+        typer.echo(f"verification_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not runs:
+        typer.echo("verification_runs=none")
+        return
+    shown = 0
+    for run in runs:
+        typer.echo(_verification_run_line(run))
+        if run.status != "completed":
+            continue
+        for finding in store.list_findings(run.run_id, limit=20):
+            shown += 1
+            typer.echo(
+                f"  finding fingerprint={finding.fingerprint} severity={finding.severity} "
+                f"rule={finding.rule_id} file={finding.file_path} line={finding.line} "
+                f"title={finding.title} evidence={finding.evidence_ref}"
+            )
+    typer.echo(f"verification_runs={len(runs)} findings_shown={shown}")
+
+
+@app.command("run-status")
+def run_status(
+    run_id: str = typer.Argument(...),
+    recover: bool = typer.Option(
+        False, "--recover", help="Explicitly mark an interrupted run unverified (never reruns)."
+    ),
+) -> None:
+    """One verification run's safe status; --recover never executes a scanner."""
+    store = SqliteVerificationStore(default_database(load_settings(require_provider=False)))
+    try:
+        record = (
+            store.recover_unverified(run_id, actor="user") if recover else store.get_run(run_id)
+        )
+    except ValueError as exc:
+        typer.echo(f"verification_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(_verification_run_line(record))
 
 
 @role_app.command("list")

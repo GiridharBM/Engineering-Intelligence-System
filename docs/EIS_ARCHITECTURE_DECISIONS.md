@@ -99,6 +99,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-086 | Hardened T1 process-tree termination with bounded escalation and platform limitation reporting | Accepted |
 | ADR-087 | Consistent private-by-default approval review summaries with pre-decision material validation | Accepted |
 | ADR-088 | Incident-response runbook and bounded isolated restore drills | Accepted |
+| ADR-089 | Gitleaks verification adapter: digest-pinned staged execution, normalized findings and append-only run ledger | Accepted |
 
 ---
 
@@ -1362,6 +1363,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - Existing backup/restore behavior is unchanged.
 
 **Consequences.** Operators have a repeatable, isolated drill and a response runbook. The real external anchor backend, branch protection and the executed monthly drill remain operator items; M6 is not complete.
+
+---
+
+## ADR-089 — Gitleaks verification adapter and run ledger
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7 requires scanner adapters with normalized evidence, coverage disclosure and a durable run ledger. Gitleaks is the first scanner. Scanner output contains secrets and arbitrary text, scanners are external binaries, and a scan must never be reported as a pass when it did not complete.
+
+**Decision.**
+- **Typed contracts.** `eis.core.verification` defines the adapter contract (detect, fixed command, normalize), a normalized `Finding` (scanner, rule ID, severity, category, project-relative path, line, trusted title, stable fingerprint, evidence reference), coverage metadata and content-free errors.
+- **Strict normalization.** Gitleaks JSON is parsed with exact types and bounds. Paths are rejected before normalization for absolute, drive, UNC, backslash, traversal, empty/dot segments and unsafe characters. Titles come only from EIS constants, never scanner descriptions; `Secret`, `Match` and raw output are never stored or returned. Fingerprints are SHA-256 over scanner/rule/path/line/trusted-title/version and are stable across runs; duplicates are dropped deterministically. Malformed or oversized output is an error, never an empty pass.
+- **Scanner identity.** The binary must match an operator-approved SHA-256. The verified bytes are copied into a private 0700 directory, re-hashed, and only that staged copy is launched (through a run-scoped fixed profile passed to `ExecutionGateway.run_profile`); the staged copy is re-verified after the run and discarded on change. Same-user attackers remain out of scope, and platforms that cannot support this fail closed.
+- **Existing execution controls.** Registered project IDs only; the fixed Gitleaks argv has no caller-supplied executable or arguments; policy decisions for `security.scan` and the gateway's `project.verify`, approval binding, integrity checks, T1 hardening, environment allowlist, bounded output and timeout, and T2-for-untrusted routing all apply. Raw stdout stays in memory and is discarded after normalization.
+- **Append-only ledger.** Migration `0031_verification_runs` adds append-only runs, outcomes and findings. Start and terminal records commit atomically with content-free audit events and bind project, scanner digest, profile, policy and result hashes. Missing tools are `unavailable`, invalid output is `failed`, and an interrupted run stays `running` until explicit recovery marks it `verification_unverified`; recovery never reruns a scanner.
+- **CLI.** `eis verify <project_id>` requires the approved scanner configuration; `eis findings` and `eis run-status [--recover]` are safe read-only views. `pass=true` requires a completed run with untruncated coverage; findings never imply failure and failure never implies a pass. Gitleaks reports no file coverage, so coverage is explicitly marked partial.
+
+**Consequences.** One scanner is fully integrated with evidence and a ledger; Semgrep/OSV/Trivy, test runners and readiness reports remain later M7 slices. M7 is not complete.
 
 ---
 

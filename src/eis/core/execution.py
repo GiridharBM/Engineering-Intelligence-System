@@ -338,9 +338,25 @@ class ExecutionGateway:
                 raise
             raise ExecutionDenied("approved write failed; approval remains consumed") from exc
 
-    def run_profile(self, project_id: str, profile_id: str, *, principal: str) -> ExecutionResult:
-        """Run a fixed, application-defined verification profile with T1 limits."""
-        profile = self._profiles.get(profile_id)
+    def run_profile(
+        self,
+        project_id: str,
+        profile_id: str,
+        *,
+        principal: str,
+        profile_override: CommandProfile | None = None,
+    ) -> ExecutionResult:
+        """Run a fixed, application-defined verification profile with T1 limits.
+
+        `profile_override` exists only for runtime-staged, digest-verified
+        executables (the staged copy path changes per run). It must describe
+        the same profile ID and is built by EIS code, never by a caller or model.
+        """
+        if profile_override is not None and profile_override.profile_id != profile_id:
+            raise ExecutionDenied("profile override mismatch")
+        profile = (
+            profile_override if profile_override is not None else self._profiles.get(profile_id)
+        )
         run_id = f"run_{uuid.uuid4().hex}"
         started = _now_ms()
         if profile is None:
