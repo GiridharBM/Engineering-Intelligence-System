@@ -102,6 +102,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-089 | Gitleaks verification adapter: digest-pinned staged execution, normalized findings and append-only run ledger | Accepted |
 | ADR-090 | Semgrep adapter: pinned binary and rules, offline fixed argv, shared ledger and normalization | Accepted |
 | ADR-091 | OSV-Scanner adapter: pinned binary and database digests, offline execution, dependency findings | Accepted |
+| ADR-092 | Trivy adapter: pinned binary and cache-layout database, offline filesystem scans, dependency findings | Accepted |
 
 ---
 
@@ -1420,6 +1421,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **No silent pass.** A nonzero exit, malformed/oversized output, stale or unknown freshness, unsupported ecosystems or missing manifests are disclosed, and the CLI returns `pass=false` for stale, unsupported, errored or truncated scans. Interrupted runs require explicit recovery and are never re-executed.
 
 **Consequences.** Three scanners share one verification framework and ledger. Trivy, test-runner adapters, readiness reports and accepted-risk workflows remain later M7 slices.
+
+---
+
+## ADR-092 — Trivy adapter with pinned binary and local database
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7's fourth adapter adds Trivy filesystem vulnerability scanning. It must reuse the verification framework and ledger, stay offline with a pinned local database, scan registered projects only, and never scan remote images or registries in this slice.
+
+**Decision.**
+- **Ledger migration `0034`.** The append-only verification tables are rebuilt to admit `trivy`; `0031`-`0033` are untouched and existing rows, findings metadata, triggers and audit history are preserved.
+- **Pinned binary and database.** The operator approves the Trivy executable and the local vulnerability database (cache directory) by SHA-256. `TrivyAdapter` validates the documented cache layout (`<cache>/db/trivy.db`), and `VerifiedDatabase` stages the tree privately by deterministic tree digest; freshness is disclosed separately from modification time and is never inferred from the digest.
+- **Offline fixed argv.** `trivy fs --format json --scanners vuln --offline-scan --skip-db-update --skip-check-update --skip-java-db-update --no-progress --cache-dir <staged db> .` - no image/registry access, database updates, downloads or telemetry. `ExecutionGateway` enforces registered roots, the `security.scan` policy decision, integrity, timeouts, output caps, T1 hardening and T2-for-untrusted.
+- **Supported version.** The approved binary digest is the trust anchor. The argv targets Trivy's filesystem scan with offline database flags; no real pinned Trivy binary was available in this environment to confirm a specific version's flags, so an incompatible binary fails as invalid output and can never pass. This limitation is documented and routine tests use fake runners and synthetic data.
+- **Normalization.** Targets are validated as relative paths (root `.` maps to `project`); advisory IDs, package names and versions are validated; Trivy `Type` maps to a fixed ecosystem table; titles are EIS constants; `Title`, `Description`, URLs, references and arbitrary text are discarded; severity is validated; fingerprints hash package/version/ecosystem/target as extra material; duplicates deduplicate deterministically; size and counts are bounded. Unsupported ecosystems, non-vulnerability results and stale/unknown database freshness are disclosed.
+- **No silent pass.** A nonzero exit, malformed/oversized output, stale or unknown database, unsupported targets or missing targets are disclosed, and the CLI returns `pass=false` for them. Interrupted runs require explicit recovery and are never re-executed.
+
+**Consequences.** Four scanners share one verification framework and ledger. Trivy image/registry scanning, test-runner adapters, readiness reports and accepted-risk workflows remain later M7 slices.
 
 ---
 

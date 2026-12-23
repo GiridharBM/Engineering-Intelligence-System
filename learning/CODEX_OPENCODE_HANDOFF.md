@@ -1999,3 +1999,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** Trivy, test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 fourth slice: Trivy filesystem verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read ADR-089-091, the M7 roadmap, the verification contracts/runtime/ledger, `ExecutionGateway` and the egress controls. Reused the existing framework and ledger, preserved migrations `0031`-`0033`, and limited the slice to filesystem vulnerability scanning of registered projects (no images or registries).
+
+**Implemented:** `TrivyAdapter` and `normalize_trivy` in the shared framework (ADR-092): validated targets (root `.` maps to `project`), advisory IDs, package names and versions; fixed ecosystem mapping; trusted `Vulnerable dependency` titles; discarded title/description/URLs/references/metadata; validated severity; fingerprints that hash package/version/ecosystem/target as extra material; deterministic deduplication; bounded size and counts; disclosed unsupported ecosystems, non-vulnerability results and stale/unknown database freshness. Migration `0034_trivy_scanner` rebuilds the append-only verification tables to admit `trivy` (earlier migrations untouched, existing records preserved) and storage validates the extended scanner. `trivy_profile` uses fixed offline argv (`fs --format json --scanners vuln --offline-scan --skip-db-update --skip-check-update --skip-java-db-update --no-progress --cache-dir <staged db> .`); `staged_trivy_runner_factory` binds the staged verified binary and staged database; the cache layout (`db/trivy.db`) is validated. `eis verify <project_id> --scanner trivy` requires `EIS_TRIVY_PATH/SHA256` and `EIS_TRIVY_DATABASE/DATABASE_SHA256`; `pass=true` is blocked for stale/unknown freshness, unsupported ecosystems, missing targets or truncation.
+
+**Supported version and offline flags:** the approved binary digest is the trust anchor; the argv targets Trivy filesystem scans with offline database flags. No real pinned Trivy binary was available in this environment, so a specific version's flags are not independently verified; an incompatible binary yields invalid output and can never pass. Routine tests use fake runners and synthetic data.
+
+**Tests and docs:** `tests/test_verification.py` grew to 30 tests, adding Trivy corpus precision/recall with duplicates and sentinels, staged binary+database launch with offline flags and cleanup, cache-layout validation and database approval; the migration `0033->0034` upgrade and Gitleaks/Semgrep/OSV regressions remain green. Added ADR-092 and updated the roadmap, security architecture, README, CHANGELOG and learning guides 07/08.
+
+**Verify (local):** focused `tests/test_verification.py` -> **30 passed**; full `pytest -q` -> **794 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 216 files already formatted; `mypy src` -> 127 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass; Markdown links 54 files / 350 links / 0 broken.
+
+**Remaining M7:** test-runner adapters, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

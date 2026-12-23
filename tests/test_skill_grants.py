@@ -415,7 +415,7 @@ def test_grant_triggers_restart_and_migration(tmp_path: Path) -> None:
         engine_.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0033_osv_scanner"
+            "0034_trivy_scanner"
         )
         assert connection.execute("SELECT COUNT(*) FROM skill_grants").fetchone()[0] == 1
 

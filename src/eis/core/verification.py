@@ -32,10 +32,10 @@ NORMALIZER_VERSION = "findings-v1"
 MAX_SCANNER_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_FINDINGS = 10_000
 
-ScannerId = Literal["gitleaks", "semgrep", "osv-scanner"]
+ScannerId = Literal["gitleaks", "semgrep", "osv-scanner", "trivy"]
 Severity = Literal["critical", "high", "medium", "low", "info"]
 SEVERITIES = frozenset({"critical", "high", "medium", "low", "info"})
-SCANNERS: frozenset[str] = frozenset({"gitleaks", "semgrep", "osv-scanner"})
+SCANNERS: frozenset[str] = frozenset({"gitleaks", "semgrep", "osv-scanner", "trivy"})
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _RELATIVE_PATH_RE = re.compile(r"^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,511}$")
@@ -918,6 +918,202 @@ class VerifiedDatabase:
             shutil.rmtree(staged, ignore_errors=True)
             if staged.exists() and exc_type is None:
                 raise VerificationError("cleanup_failed")
+
+
+_TRIVY_ECOSYSTEMS: dict[str, str] = {
+    "npm": "npm",
+    "pip": "PyPI",
+    "cargo": "cargo",
+    "gomod": "Go",
+    "maven": "Maven",
+    "nuget": "NuGet",
+    "gem": "RubyGems",
+    "composer": "Packagist",
+    "pub": "Pub",
+    "hex": "Hex",
+}
+
+
+def _trivy_target(value: object) -> str:
+    if value == ".":
+        return "project"
+    return _safe_relative_path(value)
+
+
+def _trivy_severity(value: object) -> Severity:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"critical", "high", "medium", "low"}:
+            return lowered  # type: ignore[return-value]
+    return "medium"
+
+
+def normalize_trivy(
+    payload: bytes | str,
+    *,
+    evidence_prefix: str = "scan",
+    database_modified_ms: int | None = None,
+    now_ms: int | None = None,
+) -> NormalizedScan:
+    """Strictly normalize bounded Trivy filesystem JSON; free text is discarded."""
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_SCANNER_OUTPUT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        data = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise VerificationError("invalid_output") from None
+    if not isinstance(data, dict) or not isinstance(data.get("Results"), list):
+        raise VerificationError("invalid_output")
+    results = data["Results"]
+    if len(results) > MAX_FINDINGS:
+        raise VerificationError("too_many_findings")
+
+    findings: dict[str, Finding] = {}
+    scanned = 0
+    unsupported = 0
+    non_vulnerability = 0
+    total = 0
+    for result in results:
+        if not isinstance(result, dict):
+            raise VerificationError("invalid_output")
+        target = _trivy_target(result.get("Target", "project"))
+        scanned += 1
+        vulnerabilities = result.get("Vulnerabilities") or []
+        if not isinstance(vulnerabilities, list) or len(vulnerabilities) > 1_000:
+            raise VerificationError("invalid_output")
+        if result.get("Secrets") or result.get("Misconfigurations"):
+            non_vulnerability += 1
+        ecosystem = _TRIVY_ECOSYSTEMS.get(str(result.get("Type", "")))
+        if ecosystem is None and vulnerabilities:
+            unsupported += 1
+        for vulnerability in vulnerabilities:
+            if not isinstance(vulnerability, dict):
+                raise VerificationError("invalid_output")
+            advisory = vulnerability.get("VulnerabilityID")
+            if not isinstance(advisory, str) or not _ADVISORY_RE.fullmatch(advisory):
+                raise VerificationError("invalid_output")
+            package = vulnerability.get("PkgName")
+            if not isinstance(package, str) or not _PACKAGE_RE.fullmatch(package):
+                raise VerificationError("invalid_output")
+            version = vulnerability.get("InstalledVersion")
+            version_text = version if isinstance(version, str) else ""
+            total += 1
+            if total > MAX_FINDINGS:
+                raise VerificationError("too_many_findings")
+            fingerprint = finding_fingerprint(
+                scanner="trivy",
+                rule_id=advisory,
+                file_path=target,
+                line=0,
+                title="Vulnerable dependency",
+                extra=f"{package}@{version_text}:{ecosystem or 'unknown'}:{target}",
+            )
+            if fingerprint in findings:
+                continue
+            findings[fingerprint] = Finding(
+                scanner="trivy",
+                rule_id=advisory,
+                severity=_trivy_severity(vulnerability.get("Severity")),
+                category="dependency",
+                file_path=target,
+                line=0,
+                title="Vulnerable dependency",
+                fingerprint=fingerprint,
+                evidence_ref=f"{evidence_prefix}_{len(findings):06d}",
+                package=package,
+                ecosystem=ecosystem,
+                advisory_id=advisory,
+            )
+
+    limitations: list[str] = []
+    if unsupported:
+        limitations.append("trivy_unsupported_ecosystem")
+    if non_vulnerability:
+        limitations.append("trivy_non_vulnerability_results")
+    if not results:
+        limitations.append("trivy_no_targets")
+    if database_modified_ms is None:
+        limitations.append("trivy_database_freshness_unknown")
+    else:
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        if (
+            database_modified_ms > now + 86_400_000
+            or now - database_modified_ms > OSV_MAX_DATABASE_AGE_MS
+        ):
+            limitations.append("trivy_database_stale")
+    return NormalizedScan(
+        findings=tuple(findings[key] for key in sorted(findings)),
+        coverage=Coverage(
+            scanned_files=scanned,
+            skipped_files=0,
+            truncated=False,
+            limitations=tuple(limitations),
+        ),
+        scanner_errors=0,
+    )
+
+
+@dataclass(frozen=True)
+class TrivyAdapter:
+    """Fourth scanner adapter: offline filesystem vulnerability scan, local DB only."""
+
+    database_path: Path
+    scanner_id: str = "trivy"
+
+    def __post_init__(self) -> None:
+        database = Path(self.database_path)
+        if not database.is_absolute() or not database.is_dir() or database.is_symlink():
+            raise VerificationError("database_unapproved")
+        # Documented Trivy cache layout for a pinned local vulnerability DB.
+        if not (database / "db" / "trivy.db").is_file():
+            raise VerificationError("database_layout_invalid")
+
+    def detect(self, executable: Path | None, approved_sha256: str) -> ScannerDetection:
+        if executable is None or not Path(executable).is_file():
+            return ScannerDetection("trivy", False, None, None, "scanner_unavailable")
+        try:
+            digest = verify_scanner_binary(Path(executable), approved_sha256)
+        except VerificationError as exc:
+            return ScannerDetection("trivy", False, None, None, exc.code)
+        return ScannerDetection("trivy", True, digest, None, None)
+
+    def command(self, project_root: Path) -> tuple[str, ...]:
+        # Fixed offline filesystem scan: no image/registry access, no DB or
+        # check updates, no telemetry, no progress output. The project root is
+        # the only variable and comes from the registered root.
+        return (
+            "trivy",
+            "fs",
+            "--format",
+            "json",
+            "--scanners",
+            "vuln",
+            "--offline-scan",
+            "--skip-db-update",
+            "--skip-check-update",
+            "--skip-java-db-update",
+            "--no-progress",
+            "--cache-dir",
+            str(self.database_path),
+            str(Path(project_root)),
+        )
+
+    def normalize_scan(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> NormalizedScan:
+        return normalize_trivy(
+            payload,
+            evidence_prefix=evidence_prefix,
+            database_modified_ms=database_modified_ms(self.database_path),
+        )
+
+    def normalize(
+        self, payload: bytes | str, *, evidence_prefix: str = "scan"
+    ) -> tuple[Finding, ...]:
+        return self.normalize_scan(payload, evidence_prefix=evidence_prefix).findings
 
 
 class VerificationAdapter(Protocol):

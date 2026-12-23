@@ -192,6 +192,8 @@ from eis.core.verification_runtime import (
     staged_gitleaks_runner_factory,
     staged_osv_runner_factory,
     staged_semgrep_runner_factory,
+    staged_trivy_runner_factory,
+    trivy_normalizer,
 )
 from eis.policy import (
     PolicyEngine,
@@ -3290,6 +3292,14 @@ def verify(
         if not executable or not approved or not database_path or not database_digest:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
+    elif scanner == "trivy":
+        executable = os.environ.get("EIS_TRIVY_PATH")
+        approved = os.environ.get("EIS_TRIVY_SHA256")
+        database_path = os.environ.get("EIS_TRIVY_DATABASE")
+        database_digest = os.environ.get("EIS_TRIVY_DATABASE_SHA256")
+        if not executable or not approved or not database_path or not database_digest:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
     else:
         executable = os.environ.get("EIS_GITLEAKS_PATH")
         approved = os.environ.get("EIS_GITLEAKS_SHA256")
@@ -3347,6 +3357,19 @@ def verify(
                     profile_id="osv-scanner",
                 )
                 record = verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "trivy":
+            assert database_path is not None and database_digest is not None
+            with VerifiedDatabase(Path(database_path), database_digest) as staged_database:
+                verifier = ScannerVerifier(
+                    runner_factory=staged_trivy_runner_factory(gateway, config, staged_database),
+                    policy=policy,
+                    store=store,
+                    config=config,
+                    normalizer=trivy_normalizer(Path(database_path)),
+                    scanner_id="trivy",
+                    profile_id="trivy",
+                )
+                record = verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3370,6 +3393,10 @@ def verify(
         "osv_no_manifests",
         "semgrep_errors",
         "scanner_output_truncated",
+        "trivy_database_stale",
+        "trivy_database_freshness_unknown",
+        "trivy_unsupported_ecosystem",
+        "trivy_no_targets",
     }
     passed = (
         record.status == "completed"
