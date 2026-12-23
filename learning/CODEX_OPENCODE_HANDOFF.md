@@ -2062,3 +2062,24 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** Flutter/Java/container runners, readiness/security reports, accepted-risk workflow and export preview. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-23 - OpenCode (M7 seventh slice: bounded Java JUnit verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), the roadmap, ADRs 089-094, the verification framework, the pytest/Node verifiers, `ExecutionGateway`, T2 isolation and the ledger. Chose the approved JUnit Console Launcher (no build tools) writing standard JUnit XML, so the existing safe parser is reused and the structured test-result ledger is shared.
+
+**Implemented:** `JavaTestConfig`/`java_test_profile` (fixed `-jar <approved launcher> execute --class-path . --reports-dir <fresh EIS dir> --disable-ansi-colors --details=none --fail-if-no-tests`, bounded output/timeout, minimal env). Migration `0037_java_test_runner` admits `java-test` while preserving all records and triggers; storage accepts it. `aggregate_junit_reports` reads a fresh per-invocation EIS directory (uniqueness, not timestamps, excludes stale reports), accepts only flat regular files (symlinks, junctions, special files and nested layouts rejected), enforces per-file and aggregate byte limits, file-count and testcase limits, combines counts deterministically and binds the whole accepted set to one SHA-256. The shared verifier maps `java-test` outcomes (empty, all-skipped, inconsistent, malformed, truncated or missing evidence never pass), persists counts/duration/report hash atomically with content-free audit and supports explicit unverified recovery without re-execution. CLI adds `eis verify <project_id> --scanner java` with `EIS_JAVA_PATH`/`EIS_JAVA_SHA256`/`EIS_JAVA_LAUNCHER_JAR`/`EIS_JAVA_LAUNCHER_JAR_SHA256`; the approved executable is identity-checked before/after and the launcher JAR is digest-verified and privately staged.
+
+**Tests and docs:** new `tests/test_java_verification.py` (3 tests) covers evidence mapping, the fixed offline profile and unavailable CLI configuration; aggregation behavior is exercised through the verifier. Added ADR-095 and updated the roadmap, schema, security architecture, threat model, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** full `pytest -q` -> **811 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); Java/Node/pytest/verification focused selection -> **47 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 222 files already formatted; `mypy src` -> 130 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0. pip-audit and wheel verification run before the commit.
+
+**Honest evidence limit:** no approved Java/JUnit installation was available in this environment, so the Console Launcher's real flags and report layout are covered by fake-runner tests only; an incompatible launcher yields missing/invalid evidence and can never pass. The approved Java runtime, launcher JAR and project classpath are trusted operator state; untrusted projects require T2.
+
+**Remaining M7:** Flutter and container runners, readiness/security reports, accepted-risk workflow and export preview, then the M7 acceptance audit. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

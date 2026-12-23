@@ -121,6 +121,7 @@ def _validate_finding(finding: Finding) -> None:
         "trivy",
         "pytest",
         "node-test",
+        "java-test",
     }:
         raise ValueError("invalid_finding")
     _safe_text(finding.rule_id, _RULE_RE, "invalid_finding")
@@ -177,6 +178,7 @@ class SqliteVerificationStore:
             "trivy",
             "pytest",
             "node-test",
+            "java-test",
         }:
             raise ValueError("invalid_scanner")
         _safe_text(start.scanner_sha256, _HASH_RE, "invalid_scanner")

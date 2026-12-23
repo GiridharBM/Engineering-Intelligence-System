@@ -187,10 +187,12 @@ from eis.core.verification import (
 from eis.core.verification_runtime import (
     GatewayProfileRunner,
     GitleaksConfig,
+    JavaTestConfig,
     NodeTestConfig,
     PytestConfig,
     PytestVerifier,
     ScannerVerifier,
+    java_test_profile,
     node_test_profile,
     osv_normalizer,
     pytest_profile,
@@ -3275,7 +3277,7 @@ def verify(
     timeout_seconds: int = typer.Option(300, min=1, max=3600),
 ) -> None:
     """Run one fixed, digest-verified scanner for a registered project only."""
-    if scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest", "node"}:
+    if scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest", "node", "java"}:
         typer.echo("verification_error: scanner_unsupported", err=True)
         raise typer.Exit(1)
     rules_path: str | None = None
@@ -3316,6 +3318,14 @@ def verify(
         executable = os.environ.get("EIS_NODE_PATH")
         approved = os.environ.get("EIS_NODE_SHA256")
         if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    elif scanner == "java":
+        executable = os.environ.get("EIS_JAVA_PATH")
+        approved = os.environ.get("EIS_JAVA_SHA256")
+        rules_path = os.environ.get("EIS_JAVA_LAUNCHER_JAR")
+        rules_digest = os.environ.get("EIS_JAVA_LAUNCHER_JAR_SHA256")
+        if not executable or not approved or not rules_path or not rules_digest:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
     else:
@@ -3435,6 +3445,35 @@ def verify(
                 runner_kind="node-test",
             )
             record = node_verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "java":
+            assert executable is not None and approved is not None
+            assert rules_path is not None and rules_digest is not None
+            with VerifiedScanner(Path(rules_path), rules_digest) as verified_jar:
+                staged_jar = verified_jar.stage()
+                java_verifier = PytestVerifier(
+                    runner_factory=lambda exe, reports_dir: GatewayProfileRunner(
+                        gateway,
+                        java_test_profile(
+                            JavaTestConfig(
+                                executable=exe,
+                                approved_sha256=approved,
+                                launcher_jar=staged_jar,
+                                launcher_jar_sha256=rules_digest,
+                                timeout_seconds=timeout_seconds,
+                            ),
+                            reports_dir,
+                        ),
+                    ),
+                    policy=policy,
+                    store=store,
+                    config=PytestConfig(
+                        executable=Path(executable),
+                        approved_sha256=approved,
+                        timeout_seconds=timeout_seconds,
+                    ),
+                    runner_kind="java-test",
+                )
+                record = java_verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3450,7 +3489,7 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
-    if scanner in {"pytest", "node"}:
+    if scanner in {"pytest", "node", "java"}:
         tests = store.get_test_results(record.run_id)
         if tests is not None:
             typer.echo(

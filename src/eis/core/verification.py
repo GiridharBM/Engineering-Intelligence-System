@@ -1201,6 +1201,80 @@ def normalize_junit_xml(payload: bytes | str) -> NormalizedTestRun:
     )
 
 
+MAX_TEST_REPORTS = 256
+MAX_TEST_REPORT_AGGREGATE_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class AggregatedTestReports:
+    tests: NormalizedTestRun
+    report_sha256: str
+    file_count: int
+    total_bytes: int
+
+
+def aggregate_junit_reports(directory: Path) -> AggregatedTestReports:
+    """Deterministically aggregate a fresh, flat directory of JUnit XML files.
+
+    The directory is created by EIS immediately before the run and is unique to
+    the invocation, so pre-existing (stale) reports are impossible; timestamps
+    are not used. Links, junctions, nested layouts, oversized files and
+    aggregate limit violations are rejected.
+    """
+    root = Path(directory)
+    if not root.exists() or not root.is_dir() or root.is_symlink() or is_junction(root):
+        raise VerificationError("report_missing")
+    try:
+        entries = sorted(root.iterdir(), key=lambda item: item.name)
+    except OSError:
+        raise VerificationError("report_unreadable") from None
+    if not entries:
+        raise VerificationError("report_missing")
+    if len(entries) > MAX_TEST_REPORTS:
+        raise VerificationError("too_many_reports")
+    digest = hashlib.sha256()
+    total_bytes = 0
+    total = passed = failed = errors = skipped = duration_ms = 0
+    for entry in entries:
+        if entry.is_symlink() or is_junction(entry):
+            raise VerificationError("unsafe_entry")
+        if not entry.is_file():
+            raise VerificationError("unsafe_entry")
+        size = entry.stat().st_size
+        if size > MAX_TEST_REPORT_BYTES:
+            raise VerificationError("output_too_large")
+        total_bytes += size
+        if total_bytes > MAX_TEST_REPORT_AGGREGATE_BYTES:
+            raise VerificationError("output_too_large")
+        content = entry.read_bytes()
+        run = normalize_junit_xml(content)
+        digest.update(entry.name.encode("utf-8") + b"\x00")
+        digest.update(hashlib.sha256(content).hexdigest().encode("ascii") + b"\n")
+        total += run.total
+        passed += run.passed
+        failed += run.failed
+        errors += run.errors
+        skipped += run.skipped
+        duration_ms += run.duration_ms
+        if total > MAX_TESTCASES:
+            raise VerificationError("too_many_tests")
+    status = "failed" if (failed or errors) else "no_tests" if total == 0 else "passed"
+    return AggregatedTestReports(
+        tests=NormalizedTestRun(
+            total=total,
+            passed=passed,
+            failed=failed,
+            errors=errors,
+            skipped=skipped,
+            duration_ms=duration_ms,
+            status=status,
+        ),
+        report_sha256=digest.hexdigest(),
+        file_count=len(entries),
+        total_bytes=total_bytes,
+    )
+
+
 class VerificationAdapter(Protocol):
     scanner_id: str
 

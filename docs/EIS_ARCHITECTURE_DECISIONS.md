@@ -105,6 +105,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-092 | Trivy adapter: pinned binary and cache-layout database, offline filesystem scans, dependency findings | Accepted |
 | ADR-093 | Bounded pytest verification: approved interpreter identity, confined JUnit evidence and structured test-result ledger | Accepted |
 | ADR-094 | Bounded Node.js test verification through the built-in test runner and the shared structured ledger | Accepted |
+| ADR-095 | Bounded Java JUnit verification: approved launcher JAR, aggregated confined reports and shared test ledger | Accepted |
 
 ---
 
@@ -1479,6 +1480,26 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **CLI.** `eis verify <project_id> --scanner node` prints safe metadata only and preserves scanner/pytest/findings/run-status behavior.
 
 **Consequences.** Node.js test verification shares the verification framework and ledger. Flutter, Java and container runners, readiness reports and accepted-risk workflows remain later M7 slices.
+
+---
+
+## ADR-095 — Bounded Java JUnit verification
+
+**Status:** Accepted 2026-12-23.
+
+**Context.** M7 continues with Java. Build tools are not an acceptable command surface, and the JUnit Console Launcher emits a directory of report files that must be aggregated safely.
+
+**Decision.**
+- **Runner contract.** The approved `junit-platform-console-standalone` launcher executed by an approved `java` executable. No Maven/Gradle, dependency resolution or caller arguments.
+- **Ledger migration `0037`.** The append-only verification tables are widened to admit `java-test`; historical migrations and records are untouched, and the structured test-result table is reused.
+- **Approved identities.** `EIS_JAVA_PATH`/`EIS_JAVA_SHA256` and `EIS_JAVA_LAUNCHER_JAR`/`EIS_JAVA_LAUNCHER_JAR_SHA256` are required. The executable is identity-checked before and after execution, and the launcher JAR is digest-verified and privately staged.
+- **Fixed profile.** `-jar <staged jar> execute --class-path . --reports-dir <fresh EIS dir> --disable-ansi-colors --details=none --fail-if-no-tests` through `ExecutionGateway` with registered roots, recorded policy, integrity and T2-for-untrusted.
+- **Bounded aggregation.** Reports are read from a fresh per-invocation directory (uniqueness, not timestamps, prevents stale reports). Only flat regular files are accepted; symlinks, junctions, nested layouts and special files are rejected. Per-file size, aggregate bytes, file count and total testcase count are bounded. Counts combine deterministically and the complete accepted set is bound to one SHA-256.
+- **Evidence rules.** Missing, malformed, entity-bearing, oversized, truncated, empty, all-skipped or exit/report-inconsistent evidence never passes. Terminal outcomes, counts and content-free audit commit atomically; interrupted runs require explicit `verification_unverified` recovery and are never re-executed.
+- **Trust boundaries.** The approved Java runtime, launcher JAR and project classpath/dependencies are trusted operator state; EIS installs nothing. Project code runs inside gateway isolation, with T2 required for untrusted projects.
+- **Honest evidence limit.** No approved Java/JUnit installation was available in this environment, so the launcher's actual flags and report layout are covered by fake-runner tests only; an incompatible launcher fails as invalid/missing evidence and can never pass.
+
+**Consequences.** Four languages/scanners now share the verification framework. Flutter and container runners, readiness reports, accepted-risk workflow and export preview remain M7 work.
 
 ---
 
