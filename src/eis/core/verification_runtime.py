@@ -37,6 +37,7 @@ from eis.core.verification import (
     VerificationRunStart,
     VerificationStore,
     VerifiedScanner,
+    aggregate_junit_reports,
     classify_scanner_exit,
     database_modified_ms,
     normalize_junit_xml,
@@ -59,6 +60,54 @@ OSV_PROFILE_ID = "osv-scanner"
 TRIVY_PROFILE_ID = "trivy"
 PYTEST_PROFILE_ID = "pytest"
 NODE_TEST_PROFILE_ID = "node-test"
+JAVA_TEST_PROFILE_ID = "java-test"
+
+
+@dataclass(frozen=True)
+class JavaTestConfig:
+    executable: Path
+    approved_sha256: str
+    launcher_jar: Path
+    launcher_jar_sha256: str
+    max_output_bytes: int = 4 * 1024 * 1024
+    timeout_seconds: int = 600
+
+
+def java_test_profile(config: JavaTestConfig, reports_dir: Path) -> CommandProfile:
+    """Fixed JUnit console launcher argv; no build tool or arbitrary goals.
+
+    The approved `junit-platform-console-standalone` jar is the only Java
+    artifact executed (digest verified by the verifier); no Maven/Gradle
+    command, dependency resolution or network access is used.
+    """
+    if not isinstance(config, JavaTestConfig):
+        raise VerificationError("invalid_config")
+    if not Path(config.executable).is_absolute() or not Path(config.launcher_jar).is_absolute():
+        raise VerificationError("invalid_config")
+    reports = Path(reports_dir)
+    if not reports.is_absolute() or reports.exists():
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=JAVA_TEST_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "-jar",
+            str(config.launcher_jar),
+            "execute",
+            "--class-path",
+            ".",
+            "--reports-dir",
+            str(reports),
+            "--disable-ansi-colors",
+            "--details=none",
+            "--fail-if-no-tests",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
 
 
 @dataclass(frozen=True)
@@ -621,7 +670,7 @@ class PytestVerifier:
         config: PytestConfig,
         runner_kind: str = "pytest",
     ) -> None:
-        if runner_kind not in {"pytest", "node-test"}:
+        if runner_kind not in {"pytest", "node-test", "java-test"}:
             raise VerificationError("invalid_config")
         self._runner_factory = runner_factory
         self._policy = policy
@@ -670,9 +719,11 @@ class PytestVerifier:
                 project_id=project_id,
                 scanner_id=self._runner_kind,
                 scanner_sha256=digest or self._config.approved_sha256,
-                profile_id=(
-                    PYTEST_PROFILE_ID if self._runner_kind == "pytest" else NODE_TEST_PROFILE_ID
-                ),
+                profile_id={
+                    "pytest": PYTEST_PROFILE_ID,
+                    "node-test": NODE_TEST_PROFILE_ID,
+                    "java-test": JAVA_TEST_PROFILE_ID,
+                }[self._runner_kind],
                 principal=principal,
                 policy_decision_id=decision.decision_id,
                 policy_version=decision.policy_version,
@@ -700,7 +751,10 @@ class PytestVerifier:
             )
 
         report_dir = Path(tempfile.mkdtemp(prefix="eis-pytest-"))
-        report_path = report_dir / "report.xml"
+        java_reports = self._runner_kind == "java-test"
+        report_path = report_dir if java_reports else report_dir / "report.xml"
+        aggregate_sha256: str | None = None
+        aggregate_bytes: int | None = None
         changed = False
         raw = b""
         report_error: str | None = None
@@ -720,27 +774,42 @@ class PytestVerifier:
                     scanner.assert_unchanged()
                 except VerificationError:
                     changed = True
-            try:
-                if not report_path.is_file():
-                    report_error = "report_missing"
-                elif report_path.stat().st_size > MAX_TEST_REPORT_BYTES:
-                    report_error = "report_too_large"
-                else:
-                    raw = report_path.read_bytes()
-            except OSError:
-                report_error = "report_unreadable"
-            if report_error is None:
+            if java_reports:
                 try:
-                    tests = normalize_junit_xml(raw)
+                    aggregated = aggregate_junit_reports(report_dir)
                 except VerificationError as exc:
                     report_error = exc.code
+                else:
+                    tests = aggregated.tests
+                    aggregate_sha256 = aggregated.report_sha256
+                    aggregate_bytes = aggregated.total_bytes
+            else:
+                try:
+                    if not report_path.is_file():
+                        report_error = "report_missing"
+                    elif report_path.stat().st_size > MAX_TEST_REPORT_BYTES:
+                        report_error = "report_too_large"
+                    else:
+                        raw = report_path.read_bytes()
+                except OSError:
+                    report_error = "report_unreadable"
+                if report_error is None:
+                    try:
+                        tests = normalize_junit_xml(raw)
+                    except VerificationError as exc:
+                        report_error = exc.code
         finally:
             shutil.rmtree(report_dir, ignore_errors=True)
             if report_dir.exists():
                 cleanup_error = "cleanup_failed"
 
         assert result is not None
-        report_sha256 = hashlib.sha256(raw).hexdigest() if raw else None
+        if java_reports:
+            report_sha256 = aggregate_sha256
+            output_bytes = aggregate_bytes
+        else:
+            report_sha256 = hashlib.sha256(raw).hexdigest() if raw else None
+            output_bytes = len(raw) if raw else None
         exit_code = result.exit_code
         if changed:
             status, reason = "failed", "interpreter_changed"
@@ -752,7 +821,7 @@ class PytestVerifier:
             status, reason = "unavailable", "isolation_unavailable"
         elif report_error is not None:
             status, reason = "failed", report_error
-        elif self._runner_kind == "node-test":
+        elif self._runner_kind in {"node-test", "java-test"}:
             if tests is None or tests.total == 0:
                 status, reason = "failed", "no_tests"
             elif tests.failed or tests.errors:
@@ -795,7 +864,7 @@ class PytestVerifier:
                 reason_code=reason,
                 coverage=Coverage(limitations=tuple(limitations)),
                 output_sha256=report_sha256,
-                output_bytes=len(raw) if raw else None,
+                output_bytes=output_bytes,
                 finding_count=0,
                 findings=(),
                 ended_at_ms=now + 2,
