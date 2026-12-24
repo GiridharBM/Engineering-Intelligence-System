@@ -22,6 +22,7 @@ All notable changes to EIS are documented here. Format follows [Keep a Changelog
 
 ### Added
 
+- **M11 first slice - public-release readiness:** added OS install/contributor/security/release docs, CODEOWNERS, issue/PR templates, synthetic Python/Node samples, deterministic offline SBOM (`scripts/generate_sbom.py`), digest-pinning Dockerfile and `eis release-check --strict` (ADR-105). Branch protection, tagged/signed release and three-OS clean installs remain operator-owned.
 - **M10 second slice - React/Vite static dashboard:** added pinned `web/` toolchain, nine accessible views, memory-only token, fetch-based SSE reconnect, strict CSP static serving from packaged `eis/_resources/dashboard`, 3 component/axe tests, 1 Playwright E2E/axe test, pinned frontend CI job and integration guide (ADR-104).
 - **M10 first slice - dashboard API parity and SSE:** added authenticated strict-query `GET /api/v1/verifications`, `/verifications/{run_id}`, `/findings`, `/reports/security`, `/reports/readiness`, `/exports/preview`, `/timeline` and SSE `/events` with content-free metadata only; security reports include findings from failed terminal runs (ADR-103). M10 is in progress.
 - **M9 second slice and acceptance - event triggers, templates, approval resume:** added `eis job trigger|templates|apply|resume-run`, idempotent `event:` run keys, bounded nightly-scan/project-health/pre-release-readiness templates, and `resume_requires_a3_approval` guard for write actions; created `docs/M9_ACCEPTANCE_MATRIX.md` (ADR-102). M9 software acceptance passed.

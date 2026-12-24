@@ -1,0 +1,6 @@
+{
+  "name": "eis-synthetic-node-sample",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "test": "node --test" }
+}
