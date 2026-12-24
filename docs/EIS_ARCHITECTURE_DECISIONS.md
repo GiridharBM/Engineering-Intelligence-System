@@ -106,6 +106,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-093 | Bounded pytest verification: approved interpreter identity, confined JUnit evidence and structured test-result ledger | Accepted |
 | ADR-094 | Bounded Node.js test verification through the built-in test runner and the shared structured ledger | Accepted |
 | ADR-095 | Bounded Java JUnit verification: approved launcher JAR, aggregated confined reports and shared test ledger | Accepted |
+| ADR-096 | Bounded Flutter machine-JSON test verification with strict protocol validation and T2-only offline isolation | Accepted |
 
 ---
 
@@ -1500,6 +1501,26 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Honest evidence limit.** No approved Java/JUnit installation was available in this environment, so the launcher's actual flags and report layout are covered by fake-runner tests only; an incompatible launcher fails as invalid/missing evidence and can never pass.
 
 **Consequences.** Four languages/scanners now share the verification framework. Flutter and container runners, readiness reports, accepted-risk workflow and export preview remain M7 work.
+
+---
+
+## ADR-096 ? Bounded Flutter machine-JSON test verification
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M7 continues with Flutter. `flutter test` needs writable build/.dart_tool caches, can download packages or emit telemetry if given permissive arguments, and its `--machine` reporter emits a line-delimited JSON protocol with hidden virtual tests, error events and a terminal `done`. A permissive stdout parser could turn truncated, interleaved or inconsistent machine output into a false pass.
+
+**Decision.**
+- **Runner contract.** An operator-approved absolute Flutter SDK executable (`EIS_FLUTTER_PATH`/`EIS_FLUTTER_SHA256`) is digest-verified and identity-checked immediately before and after execution. Fixed argv: `<approved flutter> --suppress-analytics test --machine --no-pub .`. No `pub get`, package installation, dependency download, build/run/analyze goal, telemetry or caller arguments; bounded timeout, output cap and minimal `GITLEAKS_ENV_ALLOWLIST` environment (`PATH`, `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`).
+- **Mandatory isolation.** `flutter_test_profile` declares `minimum_tier="T2"` and `needs_writable_workspace=True`. Flutter's build caches are written only inside a disposable T2 workspace copy; `ExecutionGateway` enforces registered roots, `project.verify` policy, audit integrity, `--network=none`, `--read-only` image mount, seccomp and output/time bounds. Without a capable T2 backend the gateway refuses execution (`unavailable`/`isolation_unavailable`) rather than running Flutter on the host.
+- **Ledger migration `0038`.** The append-only verification tables are widened to admit `flutter-test`; historical migrations `0031`-`0037`, existing records, constraints, indexes, triggers and audit history are preserved, and `verification_test_results` is reused.
+- **Strict protocol normalization.** `normalize_flutter_machine()` accepts only protocol versions `0.1.1` and `0.1.2` with a single leading `start`, `testStart` before `testDone`, unique test IDs, one completion per test, bounded integer times, typed `hidden`/`skipped`/`result`, terminal `done` with boolean `success`, and bracketed observatory notifications as non-evidence. Hidden virtual tests (suite loading, `setUpAll`, `tearDownAll`) are excluded from counts; `error` events mark their test failed and forbid hidden/success completion. Unfinished tests, duplicate completions, unknown IDs, events after `done`, unsupported versions and `done.success=true` with failures are rejected. Byte and event caps (`MAX_SCANNER_OUTPUT_BYTES`, `MAX_MACHINE_EVENTS`) bound memory. Names, printed output, errors, stack traces and paths are discarded.
+- **Evidence rules.** The verifier additionally rejects disagreement between `done.success` and the process exit code (`inconsistent_exit`), empty, skipped-only, malformed, truncated, overflow and missing-evidence streams, and cleanup failures. Only `completed`/`tests_passed` with a zero exit code can pass. Counts, duration, stdout SHA-256 and Flutter-specific limitations commit atomically with the content-free audit; interrupted runs require explicit `verification_unverified` recovery and are never re-executed.
+- **CLI.** `eis verify <project_id> --scanner flutter` prints only run metadata and safe counts (`tests total=... passed=...`), returning nonzero unless the evidence supports a pass.
+- **Trust boundaries and limitations.** `EIS_FLUTTER_SHA256` pins the approved executable file only; the bundled Dart VM, `flutter_tools.snapshot`, pub cache, `pubspec.lock` and resolved package dependencies are trusted operator state that EIS does not digest-verify or install. Project `.dart_tool`/build caches are written solely inside the disposable T2 workspace copy. The T2 image must provide the approved SDK at the configured absolute path and pre-resolved offline dependencies; `--no-pub` refuses dependency downloads, so an unresolved project fails rather than fetching packages. An incompatible SDK or missing cache fails as unavailable or invalid evidence and can never pass.
+- **Evidence provenance.** Local Flutter 3.47.7 (Dart 3.13.5) was exercised offline in a disposable probe project with pre-resolved dependencies using the exact fixed argv: a passing suite yielded protocol `0.1.1`, a hidden `loading` test and one visible pass; a mixed suite yielded one pass, one `error` event/failure, one skip and `done.success=false`, all normalized exactly. Automated local tests use fake-runner protocol streams because T2 is unavailable on this Windows host, so the gateway execution path remains unverified locally; an incompatible SDK cannot produce a pass.
+
+**Consequences.** Four language test runners and four scanners now share the verification framework. Container verification, readiness/security reports, accepted-risk workflow, export preview and the M7 acceptance audit remain.
 
 ---
 

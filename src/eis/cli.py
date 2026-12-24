@@ -192,6 +192,7 @@ from eis.core.verification_runtime import (
     PytestConfig,
     PytestVerifier,
     ScannerVerifier,
+    flutter_test_profile,
     java_test_profile,
     node_test_profile,
     osv_normalizer,
@@ -3277,7 +3278,16 @@ def verify(
     timeout_seconds: int = typer.Option(300, min=1, max=3600),
 ) -> None:
     """Run one fixed, digest-verified scanner for a registered project only."""
-    if scanner not in {"gitleaks", "semgrep", "osv-scanner", "trivy", "pytest", "node", "java"}:
+    if scanner not in {
+        "gitleaks",
+        "semgrep",
+        "osv-scanner",
+        "trivy",
+        "pytest",
+        "node",
+        "java",
+        "flutter",
+    }:
         typer.echo("verification_error: scanner_unsupported", err=True)
         raise typer.Exit(1)
     rules_path: str | None = None
@@ -3317,6 +3327,12 @@ def verify(
     elif scanner == "node":
         executable = os.environ.get("EIS_NODE_PATH")
         approved = os.environ.get("EIS_NODE_SHA256")
+        if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    elif scanner == "flutter":
+        executable = os.environ.get("EIS_FLUTTER_PATH")
+        approved = os.environ.get("EIS_FLUTTER_SHA256")
         if not executable or not approved:
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
@@ -3474,6 +3490,29 @@ def verify(
                     runner_kind="java-test",
                 )
                 record = java_verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "flutter":
+            assert executable is not None and approved is not None
+            flutter_verifier = PytestVerifier(
+                runner_factory=lambda exe, _report: GatewayProfileRunner(
+                    gateway,
+                    flutter_test_profile(
+                        GitleaksConfig(
+                            executable=exe,
+                            approved_sha256=approved,
+                            timeout_seconds=timeout_seconds,
+                        )
+                    ),
+                ),
+                policy=policy,
+                store=store,
+                config=PytestConfig(
+                    executable=Path(executable),
+                    approved_sha256=approved,
+                    timeout_seconds=timeout_seconds,
+                ),
+                runner_kind="flutter-test",
+            )
+            record = flutter_verifier.run(project_id, principal=principal, actor="cli")
         else:
             verifier = ScannerVerifier(
                 runner_factory=staged_gitleaks_runner_factory(gateway, config),
@@ -3489,7 +3528,7 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
-    if scanner in {"pytest", "node", "java"}:
+    if scanner in {"pytest", "node", "java", "flutter"}:
         tests = store.get_test_results(record.run_id)
         if tests is not None:
             typer.echo(

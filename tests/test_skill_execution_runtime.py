@@ -1069,7 +1069,7 @@ def test_restart_append_only_migration_and_wheel_config(
             command.upgrade(config, "head")
         with legacy.connect() as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-                "0037_java_test_runner"
+                "0038_flutter_test_runner"
             )
             tables = {
                 row[0]

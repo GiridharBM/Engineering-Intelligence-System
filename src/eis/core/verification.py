@@ -1275,6 +1275,178 @@ def aggregate_junit_reports(directory: Path) -> AggregatedTestReports:
     )
 
 
+MAX_MACHINE_EVENTS = 200_000
+FLUTTER_PROTOCOL_VERSIONS = frozenset({"0.1.1", "0.1.2"})
+_FLUTTER_EVENT_TYPES = frozenset(
+    {"start", "suite", "group", "testStart", "print", "error", "testDone", "allSuites", "done"}
+)
+
+
+@dataclass(frozen=True)
+class FlutterMachineResult:
+    tests: NormalizedTestRun
+    runner_failed: bool
+    done_success: bool
+
+
+def _event_time(value: object, *, required: bool = False) -> int:
+    if value is None and not required:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 86_400_000:
+        raise VerificationError("invalid_output")
+    return value
+
+
+def _event_id(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**31 - 1:
+        raise VerificationError("invalid_output")
+    return value
+
+
+def normalize_flutter_machine(payload: bytes | str) -> FlutterMachineResult:
+    """Strictly parse bounded `flutter test --machine` protocol 0.1.1/0.1.2 events.
+
+    Event ordering, unique test IDs, single completion per test, terminal `done`,
+    error events and `done.success` consistency are enforced. Test names, printed
+    output, error text and stack traces are discarded and never returned.
+    """
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_SCANNER_OUTPUT_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        text = bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        raise VerificationError("invalid_output") from None
+    events = 0
+    started: set[int] = set()
+    completed: set[int] = set()
+    errored: set[int] = set()
+    # testID -> (hidden, skipped, result, duration_ms)
+    results: dict[int, tuple[bool, bool, str, int]] = {}
+    start_seen = False
+    done_seen = False
+    done_success: bool | None = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        events += 1
+        if events > MAX_MACHINE_EVENTS:
+            raise VerificationError("too_many_events")
+        if done_seen:
+            raise VerificationError("invalid_output")
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            raise VerificationError("invalid_output") from None
+        # Flutter/Dart tool interface emits bracketed observatory notifications
+        # on stdout; they are non-evidence and never persisted.
+        if (
+            isinstance(event, list)
+            and len(event) == 1
+            and isinstance(event[0], dict)
+            and isinstance(event[0].get("event"), str)
+            and isinstance(event[0].get("params"), dict)
+        ):
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise VerificationError("invalid_output")
+        kind = event["type"]
+        if kind not in _FLUTTER_EVENT_TYPES:
+            raise VerificationError("invalid_output")
+        _event_time(event.get("time"))
+        if kind == "start":
+            if start_seen or event.get("protocolVersion") not in FLUTTER_PROTOCOL_VERSIONS:
+                raise VerificationError("invalid_output")
+            start_seen = True
+            continue
+        if not start_seen:
+            raise VerificationError("invalid_output")
+        if kind == "testStart":
+            test = event.get("test")
+            if not isinstance(test, dict):
+                raise VerificationError("invalid_output")
+            test_id = _event_id(test.get("id"))
+            if test_id in started:
+                raise VerificationError("invalid_output")
+            started.add(test_id)
+        elif kind == "error":
+            test_id = _event_id(event.get("testID"))
+            if test_id not in started:
+                raise VerificationError("invalid_output")
+            errored.add(test_id)
+            if test_id in completed:
+                # The Dart JSON reporter can emit an error after testDone;
+                # such a test counts as a visible failure, never a hidden pass.
+                _hidden, _skipped, _result, elapsed = results[test_id]
+                results[test_id] = (False, False, "error", elapsed)
+        elif kind == "testDone":
+            test_id = _event_id(event.get("testID"))
+            if test_id not in started or test_id in completed:
+                raise VerificationError("invalid_output")
+            completed.add(test_id)
+            result = event.get("result")
+            if result not in {"success", "failure", "error"}:
+                raise VerificationError("invalid_output")
+            hidden = event.get("hidden")
+            skipped = event.get("skipped", False)
+            if not isinstance(hidden, bool) or not isinstance(skipped, bool):
+                raise VerificationError("invalid_output")
+            if (hidden or skipped) and result != "success":
+                raise VerificationError("invalid_output")
+            if test_id in errored and (hidden or result == "success"):
+                raise VerificationError("invalid_output")
+            results[test_id] = (
+                hidden,
+                skipped,
+                "error" if test_id in errored else result,
+                _event_time(event.get("time"), required=True),
+            )
+        elif kind == "done":
+            success = event.get("success")
+            if not isinstance(success, bool) or started != completed:
+                raise VerificationError("invalid_output")
+            done_seen = True
+            done_success = success
+    if not done_seen:
+        raise VerificationError("invalid_output")
+    assert done_success is not None
+    total = passed = failed = errors = skipped = duration = 0
+    for hidden, was_skipped, result, elapsed in results.values():
+        if hidden:
+            continue
+        total += 1
+        duration += elapsed
+        if was_skipped:
+            skipped += 1
+        elif result == "success":
+            passed += 1
+        elif result == "failure":
+            failed += 1
+        else:
+            errors += 1
+    if done_success is True and (failed or errors or errored):
+        raise VerificationError("invalid_output")
+    runner_failed = done_success is False and not (failed or errors)
+    status = (
+        "failed" if (failed or errors or runner_failed) else "no_tests" if total == 0 else "passed"
+    )
+    return FlutterMachineResult(
+        tests=NormalizedTestRun(
+            total=total,
+            passed=passed,
+            failed=failed,
+            errors=errors,
+            skipped=skipped,
+            duration_ms=duration,
+            status=status,
+        ),
+        runner_failed=runner_failed,
+        done_success=done_success,
+    )
+
+
 class VerificationAdapter(Protocol):
     scanner_id: str
 
