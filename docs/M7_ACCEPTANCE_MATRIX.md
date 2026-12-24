@@ -150,6 +150,8 @@ Markdown links and ADR entries were checked. **PASS.**
     (deferred per standing instruction; macOS coverage and workflow preserved).
   - `1b7e42a` (reports, accepted risks, export preview), run `51600871498`:
     **ALL_JOBS_SUCCESS** (attempt 1).
+  - `e586805` (this matrix), run `51603267210`: all jobs succeeded except
+    `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred).
   Zero-step macOS cancellations are infrastructure issues, not software failures.
 
 ---
