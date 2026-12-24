@@ -2108,3 +2108,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Hosted result (appended after push).**
 
 **Hosted CI (run 51588745341, head 6230e81):** every job succeeded except `security` (9 steps, failed at `gitleaks/gitleaks-action` `generic-api-key` in `tests/test_flutter_verification.py:45` due to the hex-suffixed sentinel string `EIS-PRIVATE-SENTINEL-7f3a`). The sentinel was replaced with the non-key-shaped `FLUTTER-PRIVATE-SENTINEL` and focused tests re-run; all macOS zero-step cancellations are deferred per standing instruction.
+**Hosted CI (run 51591353899, head 983c26c):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
