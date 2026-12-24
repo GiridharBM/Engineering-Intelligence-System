@@ -2208,3 +2208,16 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M9:** event-driven triggers, A3 approval pause/resume wiring, real scheduled scanner invocation, project health and pre-release readiness jobs, automation templates, M9 acceptance audit. **M9 remains in progress.**
 
 **Hosted result (appended after push).**
+**Hosted CI (run 51624547204, head 11ad48b):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+
+---
+
+## 2026-12-24 - OpenCode (M9 second slice and acceptance audit)
+
+**Status:** M9 software acceptance **PASSED**; operator-owned A3 write-approval wiring, real scheduled scanner invocation, continuous daemon and macOS capacity verification remain separately unverified.
+
+**Implemented:** `AutomationStore.trigger_event()` (idempotent `event:` keys), `resume_paused()` (refuses write auto-resume with `resume_requires_a3_approval`, re-queues non-write runs), worker processing of `queued` event/resumed runs, `AUTOMATION_TEMPLATES` (`nightly-scan`, `project-health`, `pre-release-readiness`), notification ID disclosure, and CLI `eis job templates|apply|trigger|resume-run`. Added 2 tests to `tests/test_automation.py` (7 total) and created `docs/M9_ACCEPTANCE_MATRIX.md` tracing every M9 roadmap requirement and the acceptance statement to ADR-102, migration `0042`, implementation and executable tests.
+
+**Verify (local):** full `pytest -q` -> **842 passed, 12 skipped, 1 warning**; automation + evolution + storage + report focused selection -> **33 passed**; `ruff check .`, `ruff format --check .` (235 files), `mypy src` (138 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
+
+**Remaining roadmap:** M10 Dashboard/CLI/Integrations, M11 Open-Source Beta, M12 Research and Evaluation, plus M9 operator follow-ups listed in `docs/M9_ACCEPTANCE_MATRIX.md` ?5. **Hosted result for this audit appended after push.**

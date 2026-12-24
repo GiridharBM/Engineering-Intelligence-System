@@ -18,6 +18,27 @@ from eis.storage.audit_chain import AuditChainStore
 from eis.storage.db import SqliteDatabase
 
 AUTOMATION_VERSION = "automation-v1"
+AUTOMATION_TEMPLATES: dict[str, dict[str, object]] = {
+    "nightly-scan": {
+        "action": "scan",
+        "schedule_kind": "interval",
+        "schedule_expr": "1440",
+        "max_attempts": 3,
+    },
+    "project-health": {
+        "action": "report",
+        "schedule_kind": "interval",
+        "schedule_expr": "60",
+        "max_attempts": 2,
+    },
+    "pre-release-readiness": {
+        "action": "report",
+        "schedule_kind": "cron",
+        "schedule_expr": "0 3 * * 1",
+        "max_attempts": 3,
+    },
+}
+_EVENT_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 ACTIONS = ("scan", "verify", "report", "write")
 APPROVAL_REQUIRED_ACTIONS = frozenset({"write"})
 TERMINAL_STATUSES = frozenset({"completed", "dead_letter", "paused_for_approval"})
@@ -518,6 +539,34 @@ class AutomationStore:
             now_ms=now,
         )
 
+    def trigger_event(
+        self, name: str, event_key: str, *, now_ms: int | None = None
+    ) -> AutomationRun:
+        """Create one idempotent queued run for an external event key."""
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        job = self.get_job(name)
+        if not _EVENT_KEY_RE.fullmatch(event_key):
+            raise AutomationError("invalid_event_key")
+        return self.create_run(job, f"event:{job.job_id}:{event_key}", now_ms=now)
+
+    def resume_paused(self, run_id: str, *, now_ms: int | None = None) -> AutomationRun:
+        """Resume a non-write paused run under the existing least-capability executor."""
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        run = self.latest_run(run_id)
+        if run is None or run.status != "paused_for_approval":
+            raise AutomationError("run_not_paused")
+        job = self.get_job_by_id(run.job_id)
+        if job.action in APPROVAL_REQUIRED_ACTIONS:
+            raise AutomationError("resume_requires_a3_approval")
+        return self._transition(
+            run,
+            "queued",
+            lease_owner=None,
+            lease_until=None,
+            reason_code="approved_resume",
+            now_ms=now,
+        )
+
     def claim_retry(
         self,
         run_id: str,
@@ -578,7 +627,7 @@ class AutomationStore:
             raise AutomationError("invalid_limit")
         with self._database.session() as connection:
             rows = connection.execute(
-                "SELECT job_id, run_id, kind, created_at, audit_seq "
+                "SELECT notif_id, job_id, run_id, kind, created_at, audit_seq "
                 "FROM automation_notifications ORDER BY audit_seq DESC LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -647,9 +696,11 @@ class AutomationWorker:
     def run_once(self, *, now_ms: int | None = None) -> dict[str, int]:
         now = int(time.time() * 1000) if now_ms is None else now_ms
         self._store.recover_expired_leases(now_ms=now)
-        counts = {"scheduled": 0, "retried": 0, "paused": 0, "dead_letter": 0}
+        counts = {"scheduled": 0, "event_runs": 0, "retried": 0, "paused": 0, "dead_letter": 0}
         for run in self._store.list_runs(limit=100):
-            if (
+            if run.status == "queued" and run.not_before <= now and self._try_run(run, now, counts):
+                counts["event_runs"] += 1
+            elif (
                 run.status == "failed"
                 and run.not_before <= now
                 and self._try_run(run, now, counts, retry=True)
@@ -694,6 +745,7 @@ class AutomationWorker:
 __all__ = [
     "ACTIONS",
     "APPROVAL_REQUIRED_ACTIONS",
+    "AUTOMATION_TEMPLATES",
     "AUTOMATION_VERSION",
     "AutomationError",
     "AutomationJob",
