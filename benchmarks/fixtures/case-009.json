@@ -1,0 +1,7 @@
+{
+  "category": "evidence",
+  "id": "case-009",
+  "risky": true,
+  "synthetic": true,
+  "text": "A run outcome hash is referenced with status failed."
+}

@@ -327,6 +327,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Reproducible empirical evaluation and publication.
 
+**First slice implemented (2026-12-25).** Deterministic digest-pinned synthetic benchmark harness (ADR-106): `benchmarks/manifest.json` + 10 synthetic fixtures, three rule-based baselines with Wilson 95% intervals, `eis benchmark run|report` with content-free audit binding, pre-registration and threats-to-validity docs, 3 tests in `tests/test_benchmark_harness.py`. Literature review, real/public dataset, provider-authorized experiment runs, ablations, independent replication and paper draft require owner decisions.
+
 **Depends on.** M11 (or a frozen release candidate).
 
 **Tasks.** Literature review; pre-registration; benchmark fixtures; baseline harness A/B/C; experiment runs; analysis; ablations; threats to validity; artifact package; paper.

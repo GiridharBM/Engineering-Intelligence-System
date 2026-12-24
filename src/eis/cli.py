@@ -429,6 +429,48 @@ def _automation_executor(job: AutomationJob, run: AutomationRun) -> AutomationOu
     )
 
 
+@app.command("benchmark")
+def benchmark(
+    action: str = typer.Argument(...),
+    out: Path | None = typer.Option(None, "--out"),  # noqa: B008
+) -> None:
+    """Run or display the deterministic synthetic benchmark (metadata only)."""
+    import json
+    from typing import cast
+
+    from eis.core.benchmark import BenchmarkError, record_benchmark, run_benchmark
+
+    root = Path(__file__).resolve().parents[2] / "benchmarks"
+    try:
+        if action == "run":
+            result = run_benchmark(root)
+            seq = record_benchmark(default_database(load_settings(require_provider=False)), result)
+            text = json.dumps(result, sort_keys=True) + "\n"
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(text, encoding="utf-8", newline="")
+            typer.echo(
+                f"benchmark=ok dataset_digest={result['dataset_digest']} "
+                f"result_hash={result['result_hash']} cases={result['cases']} "
+                f"headline_variant={cast(dict[str, object], result['headline'])['variant']} "
+                f"headline_f1={cast(dict[str, object], result['headline'])['f1']} audit_seq={seq}"
+            )
+        elif action == "report" and out is not None:
+            result = json.loads(out.read_text(encoding="utf-8"))
+            typer.echo(
+                f"dataset_digest={result['dataset_digest']} result_hash={result['result_hash']} "
+                f"headline_variant={cast(dict[str, object], result['headline'])['variant']} "
+                f"headline_f1={cast(dict[str, object], result['headline'])['f1']} "
+                f"wilson_low={cast(dict[str, object], result['headline'])['wilson_low']}"
+            )
+        else:
+            typer.echo("benchmark_error: invalid_action", err=True)
+            raise typer.Exit(1)
+    except (BenchmarkError, AuditIntegrityError, OSError, ValueError) as exc:
+        typer.echo(f"benchmark_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+
+
 @app.command("release-check")
 def release_check(
     strict: bool = typer.Option(False, "--strict"),

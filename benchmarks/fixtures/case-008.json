@@ -1,0 +1,7 @@
+{
+  "category": "dependency",
+  "id": "case-008",
+  "risky": false,
+  "synthetic": true,
+  "text": "A package manifest lists a pinned version only."
+}

@@ -1,0 +1,7 @@
+{
+  "category": "secret",
+  "id": "case-007",
+  "risky": true,
+  "synthetic": true,
+  "text": "A synthetic bearer token marker is present."
+}

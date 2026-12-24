@@ -62,7 +62,7 @@ link checks, `npm --prefix web run build`, `npm --prefix web test` and
 
 ## 4. Hosted CI record
 
-Hosted CI result for this matrix's head is appended to the handoff. Prior M10 head
+- `a779dad` (M11 implementation + this matrix), run `51655279852`: all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved). Prior M10 head
 `41fbdeb` run `51649842509` passed `frontend` on `ubuntu-24.04`, with only zero-step
 macOS capacity cancellations (deferred per standing instruction).
 

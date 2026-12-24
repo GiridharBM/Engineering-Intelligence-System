@@ -116,6 +116,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-103 | Authenticated metadata-only dashboard API parity, activity timeline and SSE | Accepted |
 | ADR-104 | Pinned React/Vite static dashboard with CSP, accessibility and E2E checks | Accepted |
 | ADR-105 | Locally verifiable public-release readiness: docs, samples, SBOM and digest-pinned container build | Accepted |
+| ADR-106 | Deterministic digest-pinned synthetic benchmark harness for M12 pre-registration | Accepted |
 
 ---
 
@@ -1723,6 +1724,39 @@ readiness and synthetic rehearsal fixtures.
 `tests/test_release_readiness.py`; external publishing, three-OS clean installs,
 branch protection, signed artifacts and vulnerability-disclosure operation remain
 operator requirements.
+
+---
+
+## ADR-106 ? Deterministic digest-pinned synthetic benchmark harness
+
+**Status:** Accepted 2026-12-25.
+
+**Context.** M12 requires reproducible empirical evaluation with pre-registration,
+baselines, intervals and an artifact package. A real study requires owner-approved
+dataset provenance, provider authorization and independent replication; the software
+can provide a deterministic, offline harness and pre-registered synthetic protocol.
+
+**Decision.**
+- **Dataset contract.** `benchmarks/manifest.json` pins SHA-256 for every synthetic
+  fixture; `load_dataset()` fails closed on manifest unreadability, missing fixtures,
+  unsafe paths or digest drift.
+- **Baselines and intervals.** Three deterministic rule-based baselines (A lexical,
+  B evidence-gated, C conservative abstain) produce precision/recall/F1 and 95%
+  Wilson intervals via the shared `wilson_interval()` helper. `run_benchmark()`
+  returns a deterministic JSON result with `dataset_digest`, `result_hash` and
+  headline variant.
+- **Audit and CLI.** `eis benchmark run [--out <path>]` appends a content-free audit
+  event binding the dataset and result hashes; `eis benchmark report --out <path>`
+  prints safe metadata only.
+- **Honest scope.** `docs/M12_PRE_REGISTRATION.md` and
+  `docs/M12_THREATS_TO_VALIDITY.md` state that the 10-case synthetic corpus is a
+  software reproducibility check, not an empirical performance claim or independent
+  replication. Real dataset/provider experiment runs, literature review and paper
+  publication require owner authorization.
+
+**Consequences.** 3 tests in `tests/test_benchmark_harness.py` prove deterministic
+reproduction and fail-closed drift detection; full M12 acceptance awaits owner
+research decisions.
 
 ---
 
