@@ -2175,3 +2175,16 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M8:** T2-run E4 evaluation against real executable packages, live watchdog ingestion from execution/invocation records, A5 approval wiring for E3-E5 decisions, evolution dashboard data, and the M8 acceptance audit. **M8 remains in progress.**
 
 **Hosted result (appended after push).**
+**Hosted CI (run 51611927228, head 0c62e4f):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+
+---
+
+## 2026-12-24 - OpenCode (M8 second slice and acceptance audit)
+
+**Status:** M8 software acceptance **PASSED**; operator-owned T2/A5/C2 controls remain separately unverified.
+
+**Implemented:** `observations_from_executions()` maps recorded `SkillExecutionRecord`s to bounded watchdog observations; `eis skill watchdog --from-records` ingests recorded windows (missing observation fails closed as `rolled_back/observation_unavailable`); `evolution_summary()` and `eis skill evolution-dashboard` emit append-only metadata-only dashboard data. Added 2 tests to `tests/test_skill_evolution.py` (now 7 tests). Created `docs/M8_ACCEPTANCE_MATRIX.md` tracing the roadmap, acceptance statement and all ten `EIS_SKILL_EVOLUTION.md` ?15 criteria to ADR-100/101, migration `0041`, implementation and executable tests.
+
+**Verify (local):** full `pytest -q` -> **835 passed, 12 skipped, 1 warning**; evolution + prior skill suites -> **67 passed, 2 skipped**; `ruff check .`, `ruff format --check .` (232 files), `mypy src` (136 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
+
+**Remaining M8/M9:** operator T2 evaluation of E4 executable packages, dedicated evolution A5 approval action bound to proposal hashes, periodic watchdog scheduling/correction-stream ingestion, cloud-model C2 consent; then M9 Automation. **Hosted result for this audit appended after push.**

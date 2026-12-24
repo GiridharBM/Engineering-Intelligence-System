@@ -17,6 +17,7 @@ from sqlalchemy import create_engine
 from typer.testing import CliRunner
 
 from eis.cli import app
+from eis.config import load_settings
 from eis.core.skill_evolution import (
     MIN_AUTO_EXECUTIONS,
     MIN_SAMPLE_PER_ARM,
@@ -37,7 +38,7 @@ from eis.core.skill_evolution import (
     wilson_interval,
 )
 from eis.core.skill_packages import activate_skill, quarantine_and_validate
-from eis.storage.db import SqliteDatabase
+from eis.storage.db import SqliteDatabase, default_database
 from eis.storage.skills import SkillPackageStore
 
 runner = CliRunner()
@@ -460,6 +461,65 @@ def test_cli_evolution_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         ],
     )
     assert watchdog.exit_code == 0 and "outcome=rolled_back" in watchdog.output
+
+
+def test_recorded_observations_and_dashboard_data(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from eis.core.skill_evolution import evolution_summary, observations_from_executions
+
+    records = [
+        SimpleNamespace(status="completed", reason_code=None, duration_ms=100),
+        SimpleNamespace(status="failed", reason_code="critical_failure", duration_ms=120),
+        SimpleNamespace(status="failed", reason_code="policy_denied", duration_ms=130),
+    ]
+    observations = observations_from_executions(records)
+    assert (observations[0].verification_passed, observations[1].critical_failure) == (True, True)
+    assert observations[2].policy_denied is True
+    result = assess_watchdog(observations[:1], observations[1:], change_class="E0")
+    assert result.outcome == "rolled_back" and result.reason_code == "critical_failure"
+
+    store = SqliteEvolutionStore(SqliteDatabase(tmp_path / "dash.sqlite3"))
+    proposal = _proposal(store)
+    store.record_decision(
+        proposal,
+        decide_evolution(
+            classify_change(_snapshot(), _snapshot(frontmatter={"description": "changed"})),
+            active_successes=1,
+            active_trials=1,
+            candidate_successes=1,
+            candidate_trials=1,
+            active_executions=0,
+        ),
+    )
+    store.set_state("frozen", skill_name=proposal.skill_name)
+    summary = evolution_summary(store, proposal.skill_name)
+    assert summary["proposals_total"] == 1
+    assert summary["frozen"] is True and summary["kill_switch"] is False
+    assert "requires_approval:insufficient_samples" in summary["decisions"]  # type: ignore[operator]
+
+
+def test_cli_watchdog_from_records_and_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EIS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("EIS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("EIS_DISABLE_DOTENV", "1")
+    store = SqliteEvolutionStore(default_database(load_settings(require_provider=False)))
+    proposal = _proposal(store)
+    watched = runner.invoke(
+        app,
+        ["skill", "watchdog", "root-cause-analysis", proposal.proposal_id, "--from-records"],
+    )
+    assert watched.exit_code == 0
+    assert "outcome=rolled_back" in watched.output
+    assert "reason=observation_unavailable" in watched.output
+
+    dashboard = runner.invoke(app, ["skill", "evolution-dashboard", "root-cause-analysis"])
+    assert dashboard.exit_code == 0
+    payload = json.loads(dashboard.output)
+    assert payload["proposals_total"] == 1
+    assert "rolled_back:observation_unavailable" in payload["watchdog"]
 
 
 def test_migration_0040_to_0041_preserves_records(tmp_path: Path) -> None:

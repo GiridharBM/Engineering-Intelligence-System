@@ -863,6 +863,90 @@ class SqliteEvolutionStore:
         return watchdog_id
 
 
+_CRITICAL_REASONS = frozenset(
+    {
+        "critical_failure",
+        "policy_bypass",
+        "secret_exposure",
+        "destructive_action_attempt",
+        "fabricated_evidence",
+        "verification_without_run",
+    }
+)
+_POLICY_DENIAL_REASONS = frozenset({"policy_denied", "policy_denial"})
+
+
+def observations_from_executions(records: Sequence[object]) -> tuple[ExecutionObservation, ...]:
+    """Map recorded skill executions to bounded watchdog observations (no raw output)."""
+    observations: list[ExecutionObservation] = []
+    for record in records:
+        status = str(getattr(record, "status", ""))
+        reason = str(getattr(record, "reason_code", "") or "")
+        duration = getattr(record, "duration_ms", None)
+        observations.append(
+            ExecutionObservation(
+                verification_passed=status == "completed",
+                critical_failure=reason in _CRITICAL_REASONS,
+                policy_denied=reason in _POLICY_DENIAL_REASONS,
+                corrections=0,
+                duration_ms=duration if isinstance(duration, int) and duration >= 0 else 0,
+                integrity_alert=reason == "integrity_alert",
+            )
+        )
+    return tuple(observations)
+
+
+def evolution_summary(
+    store: SqliteEvolutionStore, skill_name: str | None = None
+) -> dict[str, object]:
+    """Metadata-only dashboard data derived strictly from append-only evolution rows."""
+    proposals = store.list_proposals(skill_name, limit=100)
+    with store._database.session() as connection:
+        query = "SELECT decision, reason_code, classification FROM skill_evolution_decisions"
+        params: tuple[object, ...] = ()
+        if skill_name is not None:
+            query += (
+                " WHERE proposal_id IN "
+                "(SELECT proposal_id FROM skill_evolution_proposals WHERE skill_name = ?)"
+            )
+            params = (skill_name,)
+        decisions = connection.execute(query, params).fetchall()
+        wquery = "SELECT outcome, reason_code FROM skill_evolution_watchdog"
+        wparams: tuple[object, ...] = ()
+        if skill_name is not None:
+            wquery += " WHERE skill_name = ?"
+            wparams = (skill_name,)
+        watchdog = connection.execute(wquery, wparams).fetchall()
+    proposal_status: dict[str, int] = {}
+    proposal_classes: dict[str, int] = {}
+    for proposal in proposals:
+        proposal_status[proposal.status] = proposal_status.get(proposal.status, 0) + 1
+        proposal_classes[proposal.classification] = (
+            proposal_classes.get(proposal.classification, 0) + 1
+        )
+    decision_counts: dict[str, int] = {}
+    for row in decisions:
+        key = f"{row['decision']}:{row['reason_code']}"
+        decision_counts[key] = decision_counts.get(key, 0) + 1
+    watchdog_counts: dict[str, int] = {}
+    for row in watchdog:
+        key = f"{row['outcome']}:{row['reason_code']}"
+        watchdog_counts[key] = watchdog_counts.get(key, 0) + 1
+    result: dict[str, object] = {
+        "evolution_version": EVOLUTION_VERSION,
+        "kill_switch": store.kill_switch_active(),
+        "proposals_total": len(proposals),
+        "proposals_by_status": proposal_status,
+        "proposals_by_class": proposal_classes,
+        "decisions": decision_counts,
+        "watchdog": watchdog_counts,
+    }
+    if skill_name is not None:
+        result["skill"] = skill_name
+        result["frozen"] = store.is_frozen(skill_name)
+    return result
+
+
 def execute_rollback(
     evolution_store: SqliteEvolutionStore,
     activation_store: SkillActivationStore,
@@ -916,8 +1000,10 @@ __all__ = [
     "execute_rollback",
     "decide_evolution",
     "diff_permission",
+    "evolution_summary",
     "mutation_check",
     "non_inferior",
+    "observations_from_executions",
     "static_suite_passes",
     "wilson_interval",
 ]
