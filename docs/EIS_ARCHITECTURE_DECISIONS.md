@@ -115,6 +115,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-102 | Durable automation jobs, idempotent leases, retries and approval pause | Accepted |
 | ADR-103 | Authenticated metadata-only dashboard API parity, activity timeline and SSE | Accepted |
 | ADR-104 | Pinned React/Vite static dashboard with CSP, accessibility and E2E checks | Accepted |
+| ADR-105 | Locally verifiable public-release readiness: docs, samples, SBOM and digest-pinned container build | Accepted |
 
 ---
 
@@ -1690,6 +1691,38 @@ and stops automatic evolution when observation is unavailable.
 - **Deliberate scope limits.** Project root registration and incident knowledge read paths remain CLI-only operator/security boundaries (no HTTP mutation route for roots; knowledge view discloses this honestly). Consequential approval decisions are reviewed via the API's existing digest-bound routes, not auto-approved by the UI.
 
 **Consequences.** A local user can inspect metadata, tasks, approvals, findings, runs, skills and live audit events in the browser over loopback with WCAG 2.2 AA checks on primary flows; no capability or approval bypass is introduced. CLI shell completion and a dedicated IDE integration package remain M10 follow-up.
+
+---
+
+## ADR-105 ? Locally verifiable public-release readiness
+
+**Status:** Accepted 2026-12-25.
+
+**Context.** M11 requires a public, reproducible, contributor-ready release. Tagged
+release publishing, branch protection, S3 Object Lock retention, trademark checks and
+signed artifacts are operator-owned; the software can provide verifiable local release
+readiness and synthetic rehearsal fixtures.
+
+**Decision.**
+- **Public docs and templates.** `docs/INSTALL.md` (Windows/Linux/macOS),
+  `docs/CONTRIBUTING.md`, `docs/SECURITY.md`, `docs/RELEASE_CHECKLIST.md`,
+  `docs/EIS_INTEGRATION_GUIDE.md`, `.github/CODEOWNERS`, issue/PR templates and
+  synthetic Python/Node sample projects with no credentials or real vulnerabilities.
+- **Deterministic offline SBOM.** `scripts/generate_sbom.py` derives a canonical
+  `docs/SBOM.json` (Python + npm locked packages + SHA-256 digest) from `uv.lock` and
+  `web/package-lock.json` without network access; `--check` fails on stale locks.
+- **Constrained container build.** `Dockerfile` requires an operator-supplied
+  `BASE_IMAGE` containing `@sha256:<64hex>`, fails closed on mutable tags, installs
+  only the locally built wheel with `--no-index --network=none` guidance and runs as
+  non-root uid 10001.
+- **Release readiness CLI.** `eis release-check --strict` verifies required docs,
+  templates, samples, SBOM freshness, lockfile validity, tracked `.env` absence and
+  sample privacy (`find_violations`) with metadata-only output.
+
+**Consequences.** Locally checkable M11 software criteria are evidenced by 3 tests in
+`tests/test_release_readiness.py`; external publishing, three-OS clean installs,
+branch protection, signed artifacts and vulnerability-disclosure operation remain
+operator requirements.
 
 ---
 

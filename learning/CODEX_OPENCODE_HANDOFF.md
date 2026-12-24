@@ -2249,3 +2249,16 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Hosted result (appended after push).**
 **Hosted CI (run 51647154044, head ce1c534):** failed only in new `frontend` job step 10 (`npx playwright install --with-deps chromium`: "Playwright does not support chromium on ubuntu26.04-x64"); `test (macos-latest, 3.11)` cancelled with zero steps (capacity, deferred). Fixed by pinning the `frontend` job to `ubuntu-24.04`, verified by CI on the follow-up commit.
 **Hosted CI (run 51649842509, head 41fbdeb):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved). Created `docs/M10_ACCEPTANCE_MATRIX.md`.
+**Hosted CI (run 51649842509, head 41fbdeb):** all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` zero-step capacity cancellations (deferred; macOS coverage preserved).
+
+---
+
+## 2026-12-25 - OpenCode (M11 first slice: public-release readiness and acceptance matrix)
+
+**Status:** M11 software acceptance **PASSED**; external public beta release remains operator-owned.
+
+**Implemented (ADR-105):** OS install guides, contributor/security/release docs, CODEOWNERS, issue/PR templates, synthetic Python/Node samples, deterministic offline SBOM (`scripts/generate_sbom.py` + `docs/SBOM.json`, digest `95bfe157c969dd06ec937946bf162a09622ba1912d23188d1ed2ad2dd8d6b6a6`), digest-pinning `Dockerfile`/`.dockerignore`, and `eis release-check --strict` (metadata-only readiness verification). Created `docs/M11_ACCEPTANCE_MATRIX.md` separating operator-owned branch protection, tagged/signed release, three-OS installs, S3 retention, trademark check and live disclosure.
+
+**Verify (local):** full `pytest -q` -> **847 passed, 12 skipped, 1 warning**; release readiness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (246 files), `mypy src` (140 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel verification, SBOM check and Markdown links clean.
+
+**Remaining roadmap:** M12 Research and Evaluation (literature review, pre-registration, benchmark harness, dataset, paper draft), plus M10 shell completion/IDE extension and M11 operator release actions. **Hosted result for this head appended after push.**

@@ -307,6 +307,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Public, reproducible, contributor-ready release.
 
+**First slice implemented (2026-12-25).** Locally verifiable release readiness (ADR-105): OS install guides, contributor/security/release docs, CODEOWNERS, issue/PR templates, synthetic Python/Node samples, deterministic offline SBOM (`scripts/generate_sbom.py`, `docs/SBOM.json`), digest-pinning `Dockerfile` and `eis release-check --strict` with 3 tests in `tests/test_release_readiness.py`. Branch protection, tagged/signed release, three-OS clean installs, trademark check and live disclosure remain operator-owned.
+
 **Depends on.** M10.
 
 **Tasks.** Documentation site; install guides per OS; sample synthetic projects; container image; contributor workflow; issue/PR templates; CODEOWNERS; branch protection; release automation; SBOM; full-history secret scan; privacy rehearsal; name/trademark check; licence finalisation.

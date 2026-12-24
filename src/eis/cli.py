@@ -429,6 +429,87 @@ def _automation_executor(job: AutomationJob, run: AutomationRun) -> AutomationOu
     )
 
 
+@app.command("release-check")
+def release_check(
+    strict: bool = typer.Option(False, "--strict"),
+) -> None:
+    """Verify locally checkable M11 release readiness (metadata only, no network)."""
+    import json
+    import subprocess
+    import sys
+    import tomllib
+
+    from eis.privacy import find_violations
+
+    root = Path(__file__).resolve().parents[2]
+    required = (
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "NOTICE",
+        "uv.lock",
+        "web/package-lock.json",
+        "docs/INSTALL.md",
+        "docs/CONTRIBUTING.md",
+        "docs/SECURITY.md",
+        "docs/RELEASE_CHECKLIST.md",
+        "docs/EIS_INTEGRATION_GUIDE.md",
+        "docs/SBOM.json",
+        "docs/M7_ACCEPTANCE_MATRIX.md",
+        "docs/M8_ACCEPTANCE_MATRIX.md",
+        "docs/M9_ACCEPTANCE_MATRIX.md",
+        "docs/M10_ACCEPTANCE_MATRIX.md",
+        "scripts/generate_sbom.py",
+        "scripts/verify_wheel.py",
+        "src/eis/_resources/dashboard/index.html",
+        ".github/CODEOWNERS",
+        ".github/ISSUE_TEMPLATE/bug_report.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "samples/synthetic-python/pyproject.toml",
+        "samples/synthetic-node/package.json",
+    )
+    failures: list[str] = []
+    for rel in required:
+        if not (root / rel).is_file():
+            failures.append(f"missing:{rel}")
+    tracked = subprocess.run(
+        ["git", "ls-files"], capture_output=True, text=True, check=False, cwd=root
+    )
+    if any(line.strip() == ".env" for line in tracked.stdout.splitlines()):
+        failures.append("dotenv_tracked")
+    sbom_path = root / "docs" / "SBOM.json"
+    if sbom_path.is_file():
+        try:
+            sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+            check = subprocess.run(
+                [sys.executable, str(root / "scripts" / "generate_sbom.py"), "--check"],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=root,
+            )
+            if check.returncode != 0:
+                failures.append("stale_sbom")
+            else:
+                typer.echo(f"sbom_digest={sbom.get('digest')}")
+        except (ValueError, OSError):
+            failures.append("invalid_sbom")
+    try:
+        tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+        json.loads((root / "web" / "package-lock.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError, tomllib.TOMLDecodeError):
+        failures.append("invalid_lockfiles")
+    violations = find_violations(root / "samples", use_git=False)
+    if violations:
+        failures.append("sample_privacy_violations")
+    typer.echo(
+        f"release_check={'pass' if not failures else 'fail'} "
+        f"failures={','.join(failures) or 'none'}"
+    )
+    if failures and strict:
+        raise typer.Exit(1)
+
+
 @app.command("worker")
 def worker(
     continuous: bool = typer.Option(False, "--continuous", help="Unsupported continuous mode."),
