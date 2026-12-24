@@ -455,7 +455,8 @@ def worker(
         raise typer.Exit(1) from None
     typer.echo(
         f"automation_version={AUTOMATION_VERSION} worker_id={worker_id} "
-        f"scheduled={counts['scheduled']} retried={counts['retried']} "
+        f"scheduled={counts['scheduled']} event_runs={counts['event_runs']} "
+        f"retried={counts['retried']} "
         f"paused={counts['paused']} dead_letter={counts['dead_letter']}"
     )
 
@@ -469,6 +470,8 @@ def job(
     interval: int | None = typer.Option(None, "--interval", min=1, max=1440),
     cron: str | None = typer.Option(None, "--cron"),
     max_attempts: int = typer.Option(3, min=1, max=5),
+    event_key: str | None = typer.Option(None, "--event"),
+    template_name: str | None = typer.Option(None, "--template"),
 ) -> None:
     """Define, inspect and control durable automation jobs."""
     store = _automation_store()
@@ -513,9 +516,46 @@ def job(
         elif action == "notifications":
             for note in store.notifications():
                 typer.echo(
-                    f"notif_id={note['job_id']} run_id={note['run_id']} "
+                    f"notif_id={note['notif_id']} run_id={note['run_id']} "
                     f"kind={note['kind']} audit_seq={note['audit_seq']}"
                 )
+        elif action == "templates":
+            from eis.core.automation import AUTOMATION_TEMPLATES
+
+            for tname, spec in AUTOMATION_TEMPLATES.items():
+                typer.echo(f"template={tname} spec={json.dumps(spec, sort_keys=True)}")
+        elif action == "apply":
+            from eis.core.automation import AUTOMATION_TEMPLATES
+
+            tpl = template_name or name
+            if not tpl or not project or tpl not in AUTOMATION_TEMPLATES:
+                typer.echo("job_error: unknown_template", err=True)
+                raise typer.Exit(1)
+            spec = AUTOMATION_TEMPLATES[tpl]
+            record = store.define_job(
+                name or tpl,
+                project,
+                str(spec["action"]),
+                str(spec["schedule_kind"]),
+                str(spec["schedule_expr"]),
+                max_attempts=max_attempts,
+            )
+            typer.echo(
+                f"job_id={record.job_id} name={record.name} project={record.project_id} "
+                f"action={record.action} schedule={record.schedule_kind}:{record.schedule_expr}"
+            )
+        elif action == "trigger":
+            if not name or not event_key:
+                typer.echo("job_error: invalid_event", err=True)
+                raise typer.Exit(1)
+            run = store.trigger_event(name, event_key)
+            typer.echo(f"run_id={run.run_id} job_id={run.job_id} status={run.status}")
+        elif action == "resume-run":
+            if not name:
+                typer.echo("job_error: invalid_run", err=True)
+                raise typer.Exit(1)
+            run = store.resume_paused(name)
+            typer.echo(f"run_id={run.run_id} status={run.status} reason={run.reason_code}")
         else:
             typer.echo("job_error: unsupported_action", err=True)
             raise typer.Exit(1)

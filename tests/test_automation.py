@@ -132,11 +132,11 @@ def test_retry_backoff_dead_letter_policy_and_append_only(tmp_path: Path) -> Non
     job = store.define_job(
         "flaky", "demo", "verify", "interval", "60", max_attempts=2, now_ms=BASE_MS
     )
-    run = store.create_run(job, "manual:once", now_ms=BASE_MS)
     worker = AutomationWorker(
         store, policy=policy, executor=lambda _j, _r: AutomationOutcome("failed", "transient_error")
     )
     assert worker.run_once(now_ms=BASE_MS)["scheduled"] == 1
+    run = store.create_run(job, "manual:once", now_ms=BASE_MS)
     claimed = store.claim_run(run.run_id, "worker-a", now_ms=BASE_MS)
     failed = store.finish_run(
         claimed, AutomationOutcome("failed", "transient_error"), now_ms=BASE_MS
@@ -157,6 +157,7 @@ def test_retry_backoff_dead_letter_policy_and_append_only(tmp_path: Path) -> Non
     )
     assert denied_worker.run_once(now_ms=BASE_MS) == {
         "scheduled": 0,
+        "event_runs": 0,
         "retried": 0,
         "paused": 0,
         "dead_letter": 0,
@@ -239,6 +240,101 @@ def test_cli_job_and_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert notifications.exit_code == 0
     continuous = runner.invoke(app, ["worker", "--continuous"])
     assert continuous.exit_code == 1 and "continuous_mode_unsupported" in continuous.output
+
+
+def test_event_triggers_templates_and_approval_resume(tmp_path: Path) -> None:
+    from eis.core.automation import AUTOMATION_TEMPLATES
+
+    store, policy = _store(tmp_path)
+    calls: list[str] = []
+    worker = AutomationWorker(
+        store,
+        policy=policy,
+        executor=lambda job, _run: (
+            calls.append(job.name),
+            AutomationOutcome("completed", "ok", "b" * 64),
+        )[1],
+    )
+    spec = AUTOMATION_TEMPLATES["nightly-scan"]
+    store.define_job(
+        "nightly",
+        "demo",
+        str(spec["action"]),
+        str(spec["schedule_kind"]),
+        str(spec["schedule_expr"]),
+    )
+    first = store.trigger_event("nightly", "commit-abc", now_ms=BASE_MS)
+    duplicate = store.trigger_event("nightly", "commit-abc", now_ms=BASE_MS + 10)
+    assert duplicate.run_id == first.run_id
+    assert worker.run_once(now_ms=BASE_MS)["event_runs"] == 1
+    # One run for the event key plus one for the initial scheduled slot.
+    assert len(store.list_runs(name="nightly")) == 2
+    assert store.latest_run(first.run_id).status == "completed"
+    assert calls == ["nightly", "nightly"]
+
+    write_job = store.define_job("deploy", "demo", "write", "interval", "60", now_ms=BASE_MS)
+    write_run = store.create_run(write_job, "manual:write", now_ms=BASE_MS)
+    claimed = store.claim_run(write_run.run_id, "worker-a", now_ms=BASE_MS)
+    paused = store.finish_run(
+        claimed, AutomationOutcome("paused_for_approval", "approval_required"), now_ms=BASE_MS
+    )
+    assert paused.status == "paused_for_approval"
+    with pytest.raises(AutomationError) as exc:
+        store.resume_paused(paused.run_id, now_ms=BASE_MS + 1)
+    assert exc.value.code == "resume_requires_a3_approval"
+
+    report_job = store.define_job("health", "demo", "report", "interval", "60", now_ms=BASE_MS)
+    report_run = store.create_run(report_job, "manual:resume", now_ms=BASE_MS)
+    claimed_report = store.claim_run(report_run.run_id, "worker-a", now_ms=BASE_MS)
+    paused_report = store.finish_run(
+        claimed_report,
+        AutomationOutcome("paused_for_approval", "approval_required"),
+        now_ms=BASE_MS,
+    )
+    resumed = store.resume_paused(paused_report.run_id, now_ms=BASE_MS + 1)
+    assert resumed.status == "queued" and resumed.reason_code == "approved_resume"
+    assert worker.run_once(now_ms=BASE_MS + 1)["event_runs"] == 1
+    assert store.latest_run(report_run.run_id).status == "completed"
+
+
+def test_cli_templates_events_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EIS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("EIS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("EIS_DISABLE_DOTENV", "1")
+    templates = runner.invoke(app, ["job", "templates"])
+    assert templates.exit_code == 0 and "template=nightly-scan" in templates.output
+    applied = runner.invoke(app, ["job", "apply", "nightly-scan", "--project", "demo"])
+    assert applied.exit_code == 0 and "name=nightly-scan" in applied.output
+    triggered = runner.invoke(app, ["job", "trigger", "nightly-scan", "--event", "ev-1"])
+    assert triggered.exit_code == 0 and "status=queued" in triggered.output
+    run_id = triggered.output.split("run_id=")[1].split()[0]
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "version": "m9-cli-v2",
+                "default": "deny",
+                "rules": [
+                    {
+                        "id": "run",
+                        "principal": "agent:eis.primary",
+                        "action": "automation.run",
+                        "resource": "project:demo",
+                        "effect": "allow",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    worked = runner.invoke(app, ["worker", "--policy-file", str(policy_path)])
+    assert worked.exit_code == 0 and "event_runs=1" in worked.output
+    runs = runner.invoke(app, ["job", "runs", "nightly-scan"])
+    assert runs.exit_code == 0 and run_id in runs.output
+    resumed = runner.invoke(app, ["job", "resume-run", run_id])
+    assert resumed.exit_code == 1 and "run_not_paused" in resumed.output
+    notes = runner.invoke(app, ["job", "notifications"])
+    assert notes.exit_code == 0
 
 
 def test_migration_0041_to_0042_preserves_records(tmp_path: Path) -> None:
