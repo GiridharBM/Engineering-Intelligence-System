@@ -108,6 +108,8 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-095 | Bounded Java JUnit verification: approved launcher JAR, aggregated confined reports and shared test ledger | Accepted |
 | ADR-096 | Bounded Flutter machine-JSON test verification with strict protocol validation and T2-only offline isolation | Accepted |
 | ADR-097 | Bounded offline container-build verification with pinned engine/Dockerfile/base image and safe image-ID evidence | Accepted |
+| ADR-098 | Evidence-linked security/readiness reports and metadata-only C2 export preview | Accepted |
+| ADR-099 | Append-only policy-gated accepted-risk workflow with expiry | Accepted |
 
 ---
 
@@ -1540,6 +1542,36 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Trust boundaries and limitations.** The container engine/daemon, its socket/credentials, the digest-pinned base image and the operator-approved Dockerfile are trusted operator state; EIS does not install images or inspect instructions executed by `RUN` steps. Network isolation of build steps depends on the engine honouring `--network=none`, and `--pull=false` depends on the pinned base image already being present locally. The engine runs as a host CLI; T2 protects untrusted project code, not a compromised daemon.
 
 **Consequences.** Container builds join the shared verification ledger. Readiness/security reports, accepted-risk workflow, export preview and the M7 acceptance audit remain.
+
+---
+
+## ADR-098 ? Evidence-linked security/readiness reports and export preview
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** FR-VERIFY-04/05 require reports to state coverage, limitations, untested areas and the assessed commit, with canonical readiness states, and never claim a pass without run evidence. C2 export requires explicit approval and must not leak private text.
+
+**Decision.**
+- **Canonical readiness states.** Nine checker keys (`gitleaks`, `semgrep`, `osv-scanner`, `trivy`, `pytest`, `node-test`, `java-test`, `flutter-test`, `container-build`) map strictly to `not_assessed`, `in_progress`, `passed`, `failed` or `accepted_risk` from the latest ledger run plus active accepted risks. A `not_assessed` key can never become `passed` without a `completed` run; an accepted risk never converts a missing run into `passed`.
+- **Report content.** `eis report security|readiness <project_id> [--commit <sha>]` prints the assessed commit (or `unknown` with the `assessed_commit_unknown` limitation), per-item state and run ID, coverage, limitations, untested checkers, active accepted-risk count, and severity/finding counts derived only from recorded `verification_findings` (no paths, titles, fingerprints or raw output).
+- **Export preview.** `eis export <project_id> --preview [--commit <sha>]` emits a deterministic, metadata-only JSON preview with `export_performed=false`, `c2_consent_required=true` and a SHA-256 report hash. `eis export <project_id>` without `--preview` refuses with `c2_approval_required` and exit 1; no network transport or C2 export is performed by this slice.
+
+**Consequences.** Reports inherit the ledger's no-silent-pass guarantee; expiring risks automatically revert items to `failed` in new reports. External C2 export with consent/approval remains an operator-controlled capability.
+
+---
+
+## ADR-099 ? Append-only policy-gated accepted-risk workflow
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** FR-VERIFY-05/06 require `accepted-risk` readiness state with rationale, approver and expiry, without weakening verification controls or mutating history.
+
+**Decision.**
+- **Migration `0040_accepted_risks`.** Append-only STRICT table with `risk_<32 hex>` ID, validated project/item key, bounded rationale (1-1000 characters), approver (1-96, no markup), future expiry (at most one year), recorded `project.risk_accept` policy decision ID and audit sequence; `UPDATE` and `DELETE` triggers abort. Historical migrations `0031`-`0039` are untouched.
+- **Policy gate.** `eis risk-accept <project_id> <item_key> --rationale <text> --approver <name> --expires-in-hours <1..8760> [--policy-file <path>]` evaluates `project.risk_accept` through `PolicyService` with default-deny when no policy file is supplied, appends a content-free audit event (risk ID, item key, expiry, decision ID, never rationale or approver), then inserts the record atomically in one immediate transaction.
+- **Expiry and disclosure.** Only risks with `expires_at > now` apply; `eis risks <project_id>` is a local operator-only view of rationale/approver/expiry, while reports and export previews expose only the count and item state, never rationale text.
+
+**Consequences.** Accepted risks are auditable, revocable only by expiry (not deletion), and cannot fabricate a passing assessment. Operator C2 consent and external export remain separate requirements.
 
 ---
 

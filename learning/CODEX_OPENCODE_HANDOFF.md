@@ -2129,3 +2129,20 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (appended after push).**
 **Hosted CI (run 51597169870, head 2c0b570):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+
+
+---
+
+## 2026-12-24 - OpenCode (M7 tenth slice: reports, accepted risks and export preview)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Implemented:** `src/eis/core/verification_reports.py` with `AcceptedRiskStore` and evidence-linked `build_report()`/`export_preview()`. Nine canonical checker keys derive readiness states strictly from the verification ledger (`not_assessed`, `in_progress`, `passed`, `failed`, `accepted_risk`), with assessed commit (or disclosed `unknown`), coverage, limitations, untested areas, severity counts and no private text. Migration `0040_accepted_risks` adds an append-only STRICT accepted-risk table (bounded rationale, approver, future expiry ?1 year, policy decision ID, audit sequence; update/delete triggers). `eis risk-accept` enforces `project.risk_accept` through `PolicyService` with default-deny, appends a content-free audit event and records the risk; `eis risks` is a local operator-only view; expired risks automatically revert items to `failed`. CLI adds `eis report security|readiness`, `eis readiness-items` and `eis export --preview` (deterministic metadata-only JSON with `export_performed=false`, `c2_consent_required=true` and a report hash); full `eis export` fails closed with `c2_approval_required`.
+
+**Tests and docs:** new `tests/test_verification_reports.py` (4 tests) covers state derivation, severity counts, expiry, validation, policy denial, append-only triggers, audit privacy, all CLI commands and migration `0039`->`0040`. Added ADR-098/099 and updated the roadmap, schema, security architecture, threat model, API specification, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** full `pytest -q` -> **828 passed, 12 skipped, 1 warning**; reports + container + Flutter + prior runner/verification focused selection -> **64 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 229 files already formatted; `mypy src` -> 134 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; pip-audit clean; wheel verification passed; Markdown links and ADR-098/099 checked.
+
+**Remaining M7:** the evidence-linked M7 acceptance audit. **M7 remains in progress until that audit passes.**
+
+**Hosted result (appended after push).**
