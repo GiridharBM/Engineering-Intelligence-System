@@ -142,6 +142,19 @@ from eis.core.skill_evaluation import (
     evaluate_skill,
     load_t2_evaluation_config,
 )
+from eis.core.skill_evolution import (
+    EVOLUTION_VERSION,
+    EvolutionError,
+    ExecutionObservation,
+    PackageSnapshot,
+    SqliteEvolutionStore,
+    assess_watchdog,
+    classify_change,
+    decide_evolution,
+    execute_rollback,
+    mutation_check,
+    static_suite_passes,
+)
 from eis.core.skill_grants import (
     GrantRecord,
     effective_capabilities,
@@ -2591,6 +2604,309 @@ def skill_executions(
         _echo_skill_execution(record)
     if not records:
         typer.echo("results=0")
+
+
+def _skill_snapshot(directory: Path) -> PackageSnapshot:
+    """Read a bounded local skill directory into a content-addressed snapshot."""
+    root = Path(directory).resolve()
+    if not root.is_dir():
+        raise EvolutionError("invalid_skill_directory")
+    entries: dict[str, str] = {}
+    total = 0
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink() or path.is_dir():
+            continue
+        if not rel or ".." in rel.split("/") or len(rel) > 256 or len(entries) >= 200:
+            raise EvolutionError("unsafe_skill_entry")
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise EvolutionError("skill_unreadable") from None
+        total += len(data)
+        if len(data) > 1024 * 1024 or total > 8 * 1024 * 1024:
+            raise EvolutionError("skill_too_large")
+        entries[rel] = hashlib.sha256(data).hexdigest()
+    if "SKILL.md" not in entries or "eis-manifest.json" not in entries:
+        raise EvolutionError("invalid_skill_package")
+    try:
+        manifest = json.loads((root / "eis-manifest.json").read_text(encoding="utf-8"))
+        skill_text = (root / "SKILL.md").read_text(encoding="utf-8")
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise EvolutionError("invalid_skill_package") from None
+    if not isinstance(manifest, dict):
+        raise EvolutionError("invalid_skill_package")
+    frontmatter: dict[str, object] = {}
+    if skill_text.startswith("---"):
+        lines = skill_text.splitlines()[1:65]
+        for line in lines:
+            if line.strip() == "---":
+                break
+            if ":" in line:
+                key, value = line.split(":", 1)
+                frontmatter[key.strip()] = value.strip().strip('"').strip("'")
+    return PackageSnapshot(entries, manifest, frontmatter)
+
+
+def _evolution_store() -> SqliteEvolutionStore:
+    return SqliteEvolutionStore(default_database(load_settings(require_provider=False)))
+
+
+@skill_app.command("propose")
+def skill_propose(
+    skill_name: str = typer.Argument(...),
+    base: Path = typer.Option(  # noqa: B008
+        ..., "--base", exists=True, file_okay=False, resolve_path=True
+    ),
+    candidate: Path = typer.Option(  # noqa: B008
+        ..., "--candidate", exists=True, file_okay=False, resolve_path=True
+    ),
+    trigger: str | None = typer.Option(None, "--trigger"),
+) -> None:
+    """Classify a bounded local skill diff and persist an append-only proposal."""
+    before, after = _skill_snapshot(base), _skill_snapshot(candidate)
+    try:
+        classification = classify_change(before, after)
+        proposal = _evolution_store().record_proposal(
+            skill_name,
+            base_version=str(before.manifest.get("version", "unknown")),
+            candidate_hash=after.digest(),
+            diff_hash=hashlib.sha256(
+                (before.digest() + after.digest()).encode("ascii")
+            ).hexdigest(),
+            classification=classification,
+            trigger_refs=(trigger,) if trigger else (),
+            mutation_passed=bool(
+                static_suite_passes(after) and mutation_check(after, static_suite_passes)
+            ),
+        )
+    except (EvolutionError, AuditIntegrityError) as exc:
+        typer.echo(f"skill_evolution_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"proposal_id={proposal.proposal_id} skill={proposal.skill_name} "
+        f"class={proposal.classification} candidate_hash={proposal.candidate_hash} "
+        f"permission_diff={proposal.permission_diff_json} audit_seq={proposal.audit_seq}"
+    )
+
+
+@skill_app.command("proposals")
+def skill_proposals(skill_name: str | None = typer.Argument(None)) -> None:
+    """List evolution proposals (metadata only)."""
+    try:
+        proposals = _evolution_store().list_proposals(skill_name)
+    except EvolutionError as exc:
+        typer.echo(f"skill_evolution_error: {exc.code}", err=True)
+        raise typer.Exit(1) from None
+    for proposal in proposals:
+        typer.echo(
+            f"proposal_id={proposal.proposal_id} skill={proposal.skill_name} "
+            f"class={proposal.classification} status={proposal.status} "
+            f"candidate_hash={proposal.candidate_hash} audit_seq={proposal.audit_seq}"
+        )
+    typer.echo(f"proposals={len(proposals)}")
+
+
+@skill_app.command("decide")
+def skill_decide(
+    proposal_id: str = typer.Argument(...),
+    active_successes: int = typer.Option(..., min=0),
+    active_trials: int = typer.Option(..., min=1),
+    candidate_successes: int = typer.Option(..., min=0),
+    candidate_trials: int = typer.Option(..., min=0),
+    critical_failures: int = typer.Option(0, min=0),
+    unexpected_policy_denials: int = typer.Option(0, min=0),
+    active_executions: int = typer.Option(0, min=0),
+    allow_e2_auto: bool = typer.Option(False, "--allow-e2-auto"),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Apply hard M8 gates and persist an evidence-linked evolution decision."""
+    from eis.core.skill_evolution import (
+        WATCHDOG_EXECUTIONS,
+        EvolutionClassification,
+        EvolutionDecision,
+        PermissionDiff,
+    )
+    from eis.policy import Action, PolicyContext, PolicyRequest, Principal, Resource
+
+    store = _evolution_store()
+    try:
+        proposal = store.get_proposal(proposal_id)
+        policy = _skill_policy(policy_file)[0]
+        permitted = policy.evaluate(
+            PolicyRequest(
+                principal=Principal.parse("agent:eis.primary"),
+                action=Action("skill.evolve"),
+                resource=Resource(
+                    "skill", identifier=f"{proposal.skill_name}@{proposal.base_version}"
+                ),
+                context=PolicyContext(source="cli"),
+            )
+        )
+        diff_data = json.loads(proposal.permission_diff_json)
+        classification = EvolutionClassification(
+            change_class=proposal.classification,
+            permission_diff=PermissionDiff(
+                added_capabilities=tuple(diff_data.get("added_capabilities", ())),
+                removed_capabilities=tuple(diff_data.get("removed_capabilities", ())),
+                added_tools=tuple(diff_data.get("added_tools", ())),
+                added_files=tuple(diff_data.get("added_files", ())),
+                added_scripts=tuple(diff_data.get("added_scripts", ())),
+                changed_security_fields=tuple(diff_data.get("changed_security_fields", ())),
+            ),
+            rationale_code="recorded_classification",
+            watchdog_executions=WATCHDOG_EXECUTIONS[proposal.classification],
+        )
+        outcome = decide_evolution(
+            classification,
+            active_successes=active_successes,
+            active_trials=active_trials,
+            candidate_successes=candidate_successes,
+            candidate_trials=candidate_trials,
+            critical_failures=critical_failures,
+            unexpected_policy_denials=unexpected_policy_denials,
+            active_executions=active_executions,
+            frozen=store.is_frozen(proposal.skill_name),
+            kill_switch=store.kill_switch_active(),
+            allow_e2_auto=allow_e2_auto,
+            t2_evaluation_passed=False,
+            suite_mutation_passed=proposal.mutation_passed,
+        )
+        if outcome.decision == "auto_activate" and permitted.effect != "allow":
+            outcome = EvolutionDecision(
+                "blocked",
+                "policy_denied",
+                outcome.change_class,
+                outcome.active_rate,
+                outcome.candidate_rate,
+                outcome.wilson_low,
+                outcome.wilson_high,
+                True,
+                True,
+            )
+        record = store.record_decision(
+            proposal,
+            outcome,
+            metrics={
+                "active_successes": active_successes,
+                "active_trials": active_trials,
+                "candidate_successes": candidate_successes,
+                "candidate_trials": candidate_trials,
+                "critical_failures": critical_failures,
+            },
+        )
+    except (EvolutionError, AuditIntegrityError, ValueError) as exc:
+        typer.echo(f"skill_evolution_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"decision_id={record.decision_id} proposal_id={record.proposal_id} "
+        f"decision={record.decision} reason={record.reason_code} "
+        f"wilson_low={record.wilson_low} wilson_high={record.wilson_high} "
+        f"audit_seq={record.audit_seq}"
+    )
+
+
+@skill_app.command("freeze")
+def skill_freeze(
+    skill_name: str = typer.Argument(...),
+    unfreeze: bool = typer.Option(False, "--unfreeze"),
+) -> None:
+    """Freeze or unfreeze automatic evolution for one skill."""
+    try:
+        state_id = _evolution_store().set_state(
+            "active" if unfreeze else "frozen", skill_name=skill_name
+        )
+    except (EvolutionError, AuditIntegrityError) as exc:
+        typer.echo(f"skill_evolution_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"state_id={state_id} skill={skill_name} state={'active' if unfreeze else 'frozen'}")
+
+
+@skill_app.command("kill-switch")
+def skill_kill_switch(
+    on: bool = typer.Option(False, "--on"),
+    off: bool = typer.Option(False, "--off"),
+) -> None:
+    """Enable or disable the global evolution kill switch."""
+    if on == off:
+        typer.echo("skill_evolution_error: invalid_switch", err=True)
+        raise typer.Exit(1)
+    try:
+        state_id = _evolution_store().set_state("kill_switch_on" if on else "kill_switch_off")
+    except (EvolutionError, AuditIntegrityError) as exc:
+        typer.echo(f"skill_evolution_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"state_id={state_id} state={'kill_switch_on' if on else 'kill_switch_off'}")
+
+
+@skill_app.command("evolution-status")
+def skill_evolution_status(skill_name: str | None = typer.Argument(None)) -> None:
+    """Metadata-only evolution posture and recent decisions."""
+    store = _evolution_store()
+    typer.echo(f"evolution_version={EVOLUTION_VERSION}")
+    typer.echo(f"kill_switch={str(store.kill_switch_active()).lower()}")
+    if skill_name is not None:
+        typer.echo(f"skill={skill_name} frozen={str(store.is_frozen(skill_name)).lower()}")
+    for state_id, target, state, _created, seq in store.state_events(skill_name)[:10]:
+        typer.echo(f"state_id={state_id} target={target or 'global'} state={state} audit_seq={seq}")
+
+
+@skill_app.command("watchdog")
+def skill_watchdog(
+    skill_name: str = typer.Argument(...),
+    proposal_id: str = typer.Argument(...),
+    baseline_pass: int = typer.Option(..., min=0),
+    baseline_total: int = typer.Option(..., min=1),
+    recent_pass: int = typer.Option(..., min=0),
+    recent_total: int = typer.Option(..., min=1),
+    critical_failure: bool = typer.Option(False, "--critical-failure"),
+    integrity_alert: bool = typer.Option(False, "--integrity-alert"),
+    base_package: str | None = typer.Option(None, "--base-package"),
+) -> None:
+    """Assess a simulated watchdog window and roll back on regression."""
+    store = _evolution_store()
+    try:
+        proposal = store.get_proposal(proposal_id)
+        if baseline_pass > baseline_total or recent_pass > recent_total:
+            raise EvolutionError("invalid_sample")
+        baseline = [
+            ExecutionObservation(verification_passed=i < baseline_pass)
+            for i in range(baseline_total)
+        ]
+        recent = [
+            ExecutionObservation(
+                verification_passed=i < recent_pass,
+                critical_failure=critical_failure and i == 0,
+                integrity_alert=integrity_alert and i == 0,
+            )
+            for i in range(recent_total)
+        ]
+        result = assess_watchdog(
+            baseline,
+            recent,
+            change_class=proposal.classification,
+        )
+        watchdog_id = None
+        if result.outcome == "rolled_back":
+            watchdog_id = execute_rollback(
+                store,
+                _skill_package_store(),
+                skill_name,
+                proposal_id,
+                base_package_id=base_package,
+                result=result,
+            )
+        else:
+            watchdog_id = store.record_watchdog(skill_name, proposal_id, result)
+    except (EvolutionError, AuditIntegrityError) as exc:
+        typer.echo(f"skill_evolution_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"watchdog_id={watchdog_id} skill={skill_name} outcome={result.outcome} "
+        f"reason={result.reason_code} evidence_hash={result.evidence_hash}"
+    )
 
 
 @task_app.command("submit")

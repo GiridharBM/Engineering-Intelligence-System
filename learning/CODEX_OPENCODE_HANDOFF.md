@@ -2156,3 +2156,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Audit:** created `docs/M7_ACCEPTANCE_MATRIX.md` tracing every M7 roadmap requirement, FR-VERIFY-01..06 and the roadmap acceptance statement to ADRs 089?099, migrations `0031`?`0040`, implementation and executable tests (828 passed, 12 skipped locally; 64 M7 verification tests). Separated software acceptance from operator requirements: approved real scanner/runtime/SDK/engine identities and T2 host, external C2 export with consent, S3 Object Lock retention and GitHub branch protection. Recorded four defects found and fixed during the M7 work (gateway profile-ID mismatch, late Flutter error events, hosted Gitleaks sentinel, default-deny risk acceptance) and exact hosted CI runs `51591353899`, `51597169870`, `51600871498`.
 **Hosted CI (run 51603267210, head e586805, final acceptance matrix):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+
+
+---
+
+## 2026-12-24 - OpenCode (M8 first slice: controlled skill evolution and watchdog)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Reconciliation:** M7 software acceptance passed at `e586805`/`87942bf` (`docs/M7_ACCEPTANCE_MATRIX.md`), with operator-owned real-tool/T2/C2/S3/branch-protection requirements kept separate and zero-step macOS capacity cancellations recorded as outstanding infrastructure verification. Confirmed M8 (Controlled Skill Evolution) as the next roadmap milestone from `docs/EIS_IMPLEMENTATION_ROADMAP.md` and `docs/EIS_SKILL_EVOLUTION.md` ?15.
+
+**Implemented:** `src/eis/core/skill_evolution.py` and migration `0041_skill_evolution` (append-only proposals, decisions, watchdog outcomes and freeze/kill-switch state with update/delete triggers and content-free audit). `classify_change()` derives E0-E5 from bounded content-addressed package snapshots and tool bindings, forbids evaluation-case deletion/modification, and computes permission diffs. `decide_evolution()` enforces Wilson 95% non-inferiority (`n ? 30`, margin 0.05), ?20 active executions, static-suite mutation check, zero critical failures or unexpected policy denials, freeze/kill switch, rate limits (?3/week, ?1 active proposal), mandatory approval for E3+, T2+approval for E4, approval+ADR for E5, and recorded `skill.evolve` policy allow for automatic activation. `assess_watchdog()` rolls back on critical failure, integrity alert, >10pp verification drop or >2? denial/correction/p95 spikes, and fails closed on missing observation; `execute_rollback()` reuses `activate_skill()` or disables via `deactivate_skill()` and records an append-only evidence hash. CLI adds `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status|watchdog` with metadata-only output.
+
+**Tests and docs:** new `tests/test_skill_evolution.py` (5 tests) covers classification, permission/executable/policy gates, small-sample and Wilson rules, mutation checks, evaluation immutability, store controls/audit/rate limits, watchdog rollback with resolvable prior pointer, and CLI workflow; migration `0040`->`0041` preserves records. Added ADR-100/101 and updated the roadmap, schema, security architecture, threat model, API specification, README, CHANGELOG, learning guide 07 and `docs/EIS_SKILL_EVOLUTION.md`.
+
+**Verify (local):** full `pytest -q` -> **833 passed, 12 skipped, 1 warning**; evolution + prior skill suites -> **65 passed, 2 skipped** (gated hosted T2 tests); `ruff check .` -> All checks passed; `ruff format --check .` -> 232 files already formatted; `mypy src` -> 136 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; pip-audit clean; wheel verification passed; Markdown links and ADR-100/101 checked.
+
+**Remaining M8:** T2-run E4 evaluation against real executable packages, live watchdog ingestion from execution/invocation records, A5 approval wiring for E3-E5 decisions, evolution dashboard data, and the M8 acceptance audit. **M8 remains in progress.**
+
+**Hosted result (appended after push).**

@@ -247,6 +247,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Evaluate and activate skill improvements within fixed permissions, with rollback.
 
+**First slice implemented (2026-12-24).** Controlled skill evolution core and watchdog (ADR-100/101): migration `0041_skill_evolution` adds append-only proposals, decisions, watchdog outcomes and freeze/kill-switch state; `classify_change()` derives E0-E5 from bounded package snapshots and tool bindings, blocks evaluation-case deletion/modification, and `decide_evolution()` enforces Wilson 95% non-inferiority (`n ? 30`, margin 0.05), ?20 active executions, static mutation checks, zero critical failures/policy-denial expansion, mandatory approval for E3+, T2+approval for E4 and approval+ADR for E5, plus freeze, kill switch and rate limits. `assess_watchdog()` rolls back on regression or missing observation, restoring the previous pointer via `activate_skill()` or disabling the skill with `deactivate_skill()`. CLI adds `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status|watchdog`; 5 tests in `tests/test_skill_evolution.py`. T2-run E4 evaluation, live watchdog ingestion and dashboard data remain M8 work.
+
 **Depends on.** M4, M5 (outcomes), M7 (verification signals).
 
 **Tasks.** Outcome metrics; trigger detection; candidate generation; diff and change classification; permission-diff gate; held-out and regression suites; Wilson interval comparison; activation matrix; approvals; watchdog; rollback; evolution audit; kill switch and freeze.

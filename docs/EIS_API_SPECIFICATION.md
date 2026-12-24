@@ -324,6 +324,7 @@ All routes require the local bearer token. Projects resolve only by registered I
 | `eis risk-accept <project> <item> ...` | No API route; local append-only operator action under `project.risk_accept` |
 | `eis risks <project>` | No API route; local operator-only view |
 | `eis export --preview` | `POST /exports/preview` (metadata-only preview; full export requires explicit approval) |
+| `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status|watchdog` | No API route; local append-only operator evolution controls |
 | `eis audit verify` | `GET /audit/verify` |
 | `eis anchor status` | No API route; local operator preflight only |
 | `eis anchor create` | No API route; operator-triggered external checkpoint |
