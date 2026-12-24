@@ -60,7 +60,7 @@ Markdown link and ADR checks all pass. Migration `0041`->`0042` preserves prior 
 - `11ad48b` (M9 first slice), run `51624547204`: completed, all jobs succeeded except
   `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per
   standing instruction; macOS coverage preserved).
-- Hosted result for the acceptance matrix commit is appended to the handoff.
+- `ce91fa0` (event triggers + this matrix), run `51629543480`: all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 ---
 

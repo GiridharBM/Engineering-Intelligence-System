@@ -307,3 +307,4 @@ uv run pytest tests/test_approval_execution.py tests/test_policy_baseline.py tes
 Then read [`docs/EIS_THREAT_MODEL.md`](../docs/EIS_THREAT_MODEL.md) and identify one attack path that the current code cannot stop. That gap is why M1 and M6 exist.
 
 Next: [Agent runtime and skills](08-agent-runtime-and-skills.md).
+ Dashboard API parity exposes only content-free metadata over bearer-authenticated loopback routes with strict query validation and SSE (ADR-103). The React/Vite dashboard keeps tokens in memory, uses Authorization-header SSE with reconnect, serves pinned local assets under strict CSP and never auto-approves consequential actions (ADR-104).

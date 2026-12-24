@@ -2221,3 +2221,29 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **842 passed, 12 skipped, 1 warning**; automation + evolution + storage + report focused selection -> **33 passed**; `ruff check .`, `ruff format --check .` (235 files), `mypy src` (138 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
 
 **Remaining roadmap:** M10 Dashboard/CLI/Integrations, M11 Open-Source Beta, M12 Research and Evaluation, plus M9 operator follow-ups listed in `docs/M9_ACCEPTANCE_MATRIX.md` ?5. **Hosted result for this audit appended after push.**
+**Hosted CI (run 51629543480, head ce91fa0):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+
+---
+
+## 2026-12-24 - OpenCode (M10 start: owner approved React/Vite toolchain)
+
+**Status:** M7, M8 and M9 software acceptance passed with evidence-linked matrices; M10 in progress. Owner approved adding a pinned React/Vite/TypeScript toolchain with component, E2E and axe checks plus CI frontend jobs. Next: M10 API/CLI parity and SSE slice (ADR-103), then dashboard slice (ADR-104).
+
+
+---
+
+## 2026-12-25 - OpenCode (M10 first and second slices: dashboard API parity and React/Vite UI)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Owner decision:** React/Vite/TypeScript toolchain with component, E2E and axe checks plus CI frontend job approved.
+
+**Implemented (ADR-103):** `src/eis/api_dashboard.py` and `src/eis/core/dashboard.py` add authenticated, strict-query `GET /api/v1/verifications`, `/verifications/{run_id}`, `/findings`, `/reports/security`, `/reports/readiness`, `/exports/preview`, `/timeline` and SSE `/events` (content-free metadata only); `build_report()` now includes findings from failed terminal runs as well as completed runs. 2 tests in `tests/test_api_dashboard.py`.
+
+**Implemented (ADR-104):** pinned `web/` toolchain (React 19.1, Vite 7.1, TypeScript 5.9, Vitest 3.2, Testing Library, axe-core, Playwright, `@axe-core/playwright`), nine accessible views, skip link, `aria-current`, loading/error/empty states, memory-only token, fetch-based Authorization-header SSE reconnect, strict CSP static serving from packaged `src/eis/_resources/dashboard`, `docs/EIS_INTEGRATION_GUIDE.md`, and pinned-SHA `frontend` CI job. 3 component/axe tests, 1 Playwright E2E/axe test against real `eis serve`, TypeScript/Vite build all pass.
+
+**Verify (local):** full `pytest -q` -> **844 passed, 12 skipped, 1 warning**; dashboard API + CI workflow focused selection -> **8 passed**; `ruff check .`, `ruff format --check .` (238 files), `mypy src` (140 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, `uv build`, `scripts/verify_wheel.py` (including packaged dashboard assets) and Markdown checks clean; `npm --prefix web run build`, `npm --prefix web test` (3 passed), `npm --prefix web run test:e2e` (1 passed with axe).
+
+**Remaining M10:** CLI shell completion, dedicated IDE extension package, root registration/knowledge remain CLI-only by security design. **M10 is in progress pending hosted CI.**
+
+**Hosted result (appended after push).**
