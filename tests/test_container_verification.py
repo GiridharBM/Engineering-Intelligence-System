@@ -386,7 +386,7 @@ def test_container_migration_0038_to_0039_preserves_records(tmp_path: Path) -> N
         engine.dispose()
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0039_container_build_runner"
+            "0040_accepted_risks"
         )
         assert (
             connection.execute(

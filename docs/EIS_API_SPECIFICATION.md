@@ -319,7 +319,11 @@ All routes require the local bearer token. Projects resolve only by registered I
 | `eis skill install <path>` | `POST /skills/install` |
 | `eis skill rollback <name>` | `POST /skills/{name}/rollback` |
 | `eis report readiness <project>` | `POST /reports` |
-| `eis export --preview` | `POST /exports/preview` |
+| `eis report security <project>` | `POST /reports` (semantic equivalence; metadata only) |
+| `eis report readiness <project>` | `POST /reports` (semantic equivalence; metadata only) |
+| `eis risk-accept <project> <item> ...` | No API route; local append-only operator action under `project.risk_accept` |
+| `eis risks <project>` | No API route; local operator-only view |
+| `eis export --preview` | `POST /exports/preview` (metadata-only preview; full export requires explicit approval) |
 | `eis audit verify` | `GET /audit/verify` |
 | `eis anchor status` | No API route; local operator preflight only |
 | `eis anchor create` | No API route; operator-triggered external checkpoint |

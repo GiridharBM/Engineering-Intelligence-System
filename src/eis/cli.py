@@ -8,9 +8,11 @@ import asyncio
 import hashlib
 import hmac
 import importlib
+import json
 import os
 import platform
 import re
+import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -184,6 +186,14 @@ from eis.core.verification import (
     VerifiedDatabase,
     VerifiedScanner,
     verify_scanner_binary,
+)
+from eis.core.verification_reports import (
+    READINESS_ITEMS,
+    AcceptedRiskStore,
+    ReportError,
+    VerificationReport,
+    build_report,
+    export_preview,
 )
 from eis.core.verification_runtime import (
     ContainerBuildConfig,
@@ -3667,6 +3677,137 @@ def run_status(
         typer.echo(f"verification_error: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
+
+
+def _verification_report(
+    project_id: str, assessed_commit: str | None, *, include_findings: bool
+) -> tuple[VerificationReport, AcceptedRiskStore]:
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    risks = AcceptedRiskStore(database)
+    report = build_report(
+        SqliteVerificationStore(database),
+        risks,
+        project_id,
+        assessed_commit=assessed_commit,
+        include_findings=include_findings,
+    )
+    return report, risks
+
+
+@app.command("report")
+def report(
+    kind: str = typer.Argument(...),
+    project_id: str = typer.Argument(...),
+    commit: str | None = typer.Option(None, "--commit"),
+) -> None:
+    """Print an evidence-linked security or readiness report (metadata only)."""
+    if kind not in {"security", "readiness"}:
+        typer.echo("report_error: unsupported_kind", err=True)
+        raise typer.Exit(1)
+    try:
+        built, _risks = _verification_report(
+            project_id, commit, include_findings=kind == "security"
+        )
+    except (ReportError, AuditIntegrityError) as exc:
+        typer.echo(f"report_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"project_id={built.project_id} report={kind}")
+    typer.echo(
+        f"assessed_commit={built.assessed_commit} "
+        f"commit_disclosed={str(built.commit_disclosed).lower()}"
+    )
+    for item in built.items:
+        typer.echo(f"item={item.key} state={item.state} run_id={item.run_id or 'none'}")
+    typer.echo(f"coverage={','.join(built.coverage) or 'none'}")
+    typer.echo(f"untested={','.join(built.untested) or 'none'}")
+    typer.echo(f"limitations={','.join(built.limitations) or 'none'}")
+    typer.echo(f"accepted_risk_count={built.accepted_risk_count}")
+    typer.echo(
+        "severity_counts="
+        + ",".join(
+            f"{name}={built.severity_counts[name]}" for name in sorted(built.severity_counts)
+        )
+    )
+    typer.echo(f"finding_total={built.finding_total}")
+
+
+@app.command("risk-accept")
+def risk_accept(
+    project_id: str = typer.Argument(...),
+    item_key: str = typer.Argument(...),
+    rationale: str = typer.Option(..., "--rationale"),
+    approver: str = typer.Option(..., "--approver"),
+    expires_in_hours: int = typer.Option(..., min=1, max=8760),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Record an explicit, expiring accepted risk under project.risk_accept policy."""
+    settings = load_settings(require_provider=False)
+    database = default_database(settings)
+    policy = _skill_policy(policy_file)[0]
+    now = int(time.time() * 1000)
+    try:
+        risk = AcceptedRiskStore(database).accept(
+            project_id,
+            item_key,
+            rationale=rationale,
+            approver=approver,
+            expires_at=now + expires_in_hours * 60 * 60 * 1000,
+            policy=policy,
+            now_ms=now,
+        )
+    except (ReportError, AuditIntegrityError) as exc:
+        typer.echo(f"report_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"risk_id={risk.risk_id} project_id={risk.project_id} item={risk.item_key} "
+        f"approver={risk.approver} expires_at={risk.expires_at} audit_seq={risk.audit_seq}"
+    )
+
+
+@app.command("risks")
+def risks(project_id: str = typer.Argument(...)) -> None:
+    """List accepted risks for one project (local operator view only)."""
+    try:
+        entries = AcceptedRiskStore(
+            default_database(load_settings(require_provider=False))
+        ).list_all(project_id)
+    except ReportError as exc:
+        typer.echo(f"report_error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for entry in entries:
+        typer.echo(
+            f"risk_id={entry.risk_id} item={entry.item_key} approver={entry.approver} "
+            f"expires_at={entry.expires_at} rationale={entry.rationale}"
+        )
+    typer.echo(f"accepted_risks={len(entries)}")
+
+
+@app.command("export")
+def export(
+    project_id: str = typer.Argument(...),
+    preview: bool = typer.Option(False, "--preview"),
+    commit: str | None = typer.Option(None, "--commit"),
+) -> None:
+    """Metadata-only C2 export preview; export itself requires explicit approval."""
+    try:
+        built, _risks = _verification_report(project_id, commit, include_findings=True)
+    except (ReportError, AuditIntegrityError) as exc:
+        typer.echo(f"report_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    if not preview:
+        typer.echo("export_error: c2_approval_required", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(export_preview(built), sort_keys=True))
+
+
+@app.command("readiness-items")
+def readiness_items() -> None:
+    """List the canonical readiness checker keys."""
+    for key in READINESS_ITEMS:
+        typer.echo(key)
 
 
 @role_app.command("list")

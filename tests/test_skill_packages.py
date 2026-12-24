@@ -366,7 +366,7 @@ def test_migration_upgrade_from_0018(tmp_path: Path) -> None:
         engine.dispose()
     with database.connect() as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0039_container_build_runner"
+            "0040_accepted_risks"
         )
         assert connection.execute("SELECT COUNT(*) FROM skill_packages").fetchone()[0] == 0
 
