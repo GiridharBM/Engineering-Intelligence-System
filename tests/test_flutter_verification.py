@@ -42,7 +42,7 @@ from eis.storage.policy_decisions import SqlitePolicyDecisionSink
 from eis.storage.verification import SqliteVerificationStore
 
 runner = CliRunner()
-SECRET = "EIS-PRIVATE-SENTINEL-7f3a"
+SECRET = "FLUTTER-PRIVATE-SENTINEL"
 
 
 def _line(event: dict[str, object]) -> bytes:
