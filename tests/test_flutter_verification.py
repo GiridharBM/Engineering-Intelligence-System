@@ -514,7 +514,7 @@ def test_flutter_migration_0037_to_0038_preserves_records(tmp_path: Path) -> Non
         engine.dispose()
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0038_flutter_test_runner"
+            "0039_container_build_runner"
         )
         assert (
             connection.execute(

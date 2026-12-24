@@ -183,8 +183,10 @@ from eis.core.verification import (
     VerificationRunRecord,
     VerifiedDatabase,
     VerifiedScanner,
+    verify_scanner_binary,
 )
 from eis.core.verification_runtime import (
+    ContainerBuildConfig,
     GatewayProfileRunner,
     GitleaksConfig,
     JavaTestConfig,
@@ -192,6 +194,7 @@ from eis.core.verification_runtime import (
     PytestConfig,
     PytestVerifier,
     ScannerVerifier,
+    container_build_profile,
     flutter_test_profile,
     java_test_profile,
     node_test_profile,
@@ -3287,6 +3290,7 @@ def verify(
         "node",
         "java",
         "flutter",
+        "container",
     }:
         typer.echo("verification_error: scanner_unsupported", err=True)
         raise typer.Exit(1)
@@ -3294,6 +3298,9 @@ def verify(
     rules_digest: str | None = None
     database_path: str | None = None
     database_digest: str | None = None
+    dockerfile_path: str | None = None
+    dockerfile_digest: str | None = None
+    base_image: str | None = None
     if scanner == "semgrep":
         executable = os.environ.get("EIS_SEMGREP_PATH")
         approved = os.environ.get("EIS_SEMGREP_SHA256")
@@ -3334,6 +3341,21 @@ def verify(
         executable = os.environ.get("EIS_FLUTTER_PATH")
         approved = os.environ.get("EIS_FLUTTER_SHA256")
         if not executable or not approved:
+            typer.echo("verification_error: scanner_unavailable", err=True)
+            raise typer.Exit(1)
+    elif scanner == "container":
+        executable = os.environ.get("EIS_CONTAINER_PATH")
+        approved = os.environ.get("EIS_CONTAINER_SHA256")
+        dockerfile_path = os.environ.get("EIS_CONTAINER_DOCKERFILE")
+        dockerfile_digest = os.environ.get("EIS_CONTAINER_DOCKERFILE_SHA256")
+        base_image = os.environ.get("EIS_CONTAINER_BASE_IMAGE")
+        if (
+            not executable
+            or not approved
+            or not dockerfile_path
+            or not dockerfile_digest
+            or not base_image
+        ):
             typer.echo("verification_error: scanner_unavailable", err=True)
             raise typer.Exit(1)
     elif scanner == "java":
@@ -3490,6 +3512,41 @@ def verify(
                     runner_kind="java-test",
                 )
                 record = java_verifier.run(project_id, principal=principal, actor="cli")
+        elif scanner == "container":
+            assert executable is not None and approved is not None
+            assert dockerfile_path is not None and dockerfile_digest is not None
+            assert base_image is not None
+            dockerfile = Path(dockerfile_path)
+            try:
+                verified_dockerfile = verify_scanner_binary(dockerfile, dockerfile_digest)
+            except VerificationError as exc:
+                typer.echo(f"verification_error: {exc.code}", err=True)
+                raise typer.Exit(1) from None
+            if dockerfile.parent.resolve() != roots[project_id].resolve():
+                typer.echo("verification_error: invalid_dockerfile_root", err=True)
+                raise typer.Exit(1)
+            container_config = ContainerBuildConfig(
+                executable=Path(executable),
+                approved_sha256=approved,
+                dockerfile=dockerfile,
+                dockerfile_sha256=verified_dockerfile,
+                base_image=base_image,
+                timeout_seconds=timeout_seconds,
+            )
+            container_verifier = PytestVerifier(
+                runner_factory=lambda _exe, iidfile: GatewayProfileRunner(
+                    gateway, container_build_profile(container_config, iidfile)
+                ),
+                policy=policy,
+                store=store,
+                config=PytestConfig(
+                    executable=Path(executable),
+                    approved_sha256=approved,
+                    timeout_seconds=timeout_seconds,
+                ),
+                runner_kind="container-build",
+            )
+            record = container_verifier.run(project_id, principal=principal, actor="cli")
         elif scanner == "flutter":
             assert executable is not None and approved is not None
             flutter_verifier = PytestVerifier(
@@ -3528,7 +3585,7 @@ def verify(
         typer.echo(f"verification_error: {exc.code}", err=True)
         raise typer.Exit(1) from None
     typer.echo(_verification_run_line(record))
-    if scanner in {"pytest", "node", "java", "flutter"}:
+    if scanner in {"pytest", "node", "java", "flutter", "container"}:
         tests = store.get_test_results(record.run_id)
         if tests is not None:
             typer.echo(

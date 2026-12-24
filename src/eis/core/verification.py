@@ -1447,6 +1447,38 @@ def normalize_flutter_machine(payload: bytes | str) -> FlutterMachineResult:
     )
 
 
+MAX_CONTAINER_EVIDENCE_BYTES = 512
+_IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def normalize_container_build(payload: bytes | str) -> NormalizedTestRun:
+    """Validate bounded `--iidfile` evidence from an offline container build.
+
+    Only the canonical 64-character image digest is accepted; build logs,
+    Dockerfile text, paths and labels are discarded.
+    """
+    raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+    if not isinstance(raw, (bytes, bytearray)):
+        raise VerificationError("invalid_output")
+    if len(raw) > MAX_CONTAINER_EVIDENCE_BYTES:
+        raise VerificationError("output_too_large")
+    try:
+        content = bytes(raw).decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise VerificationError("invalid_output") from None
+    if not _IMAGE_ID_RE.fullmatch(content):
+        raise VerificationError("invalid_output")
+    return NormalizedTestRun(
+        total=1,
+        passed=1,
+        failed=0,
+        errors=0,
+        skipped=0,
+        duration_ms=0,
+        status="passed",
+    )
+
+
 class VerificationAdapter(Protocol):
     scanner_id: str
 
