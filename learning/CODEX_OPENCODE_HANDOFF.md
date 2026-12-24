@@ -2128,3 +2128,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** readiness/security reports, accepted-risk workflow, export preview, then the M7 acceptance audit. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+**Hosted CI (run 51597169870, head 2c0b570):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
