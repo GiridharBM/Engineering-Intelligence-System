@@ -112,6 +112,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-099 | Append-only policy-gated accepted-risk workflow with expiry | Accepted |
 | ADR-100 | Controlled skill evolution classification, hard gates and Wilson non-inferiority | Accepted |
 | ADR-101 | Evolution watchdog, bounded rollback and append-only decision evidence | Accepted |
+| ADR-102 | Durable automation jobs, idempotent leases, retries and approval pause | Accepted |
 
 ---
 
@@ -1636,6 +1637,24 @@ watchdog window, with the previous version still resolvable and every decision e
 
 **Consequences.** Regression rollback restores a resolvable prior pointer, records evidence,
 and stops automatic evolution when observation is unavailable.
+
+---
+
+## ADR-102 ? Durable automation jobs, idempotent leases and bounded worker
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M9 requires durable scheduled/event-driven workflows under the same policy, surviving worker restarts without duplicate runs or unauthorized writes.
+
+**Decision.**
+- **Migration `0042_automation_jobs`.** Append-only STRICT tables for job definitions, enabled/disabled state events, idempotency keys, run transition events and local notifications, with update/delete triggers and content-free audit references. Historical migrations `0031`?`0041` are untouched.
+- **Fixed schedules.** Interval (1?1440 minutes) and bounded 5-field UTC cron (minute/hour/day/month/weekday with `*`, lists, ranges, steps) evaluated to the next slot strictly after a reference time; unbounded schedules are rejected.
+- **Durable execution.** `AutomationStore` records one run per `idempotency_key` (`sched:<job>:<slot>` or manual key), so repeated ticks and worker restarts cannot duplicate a scheduled run. Claiming a run writes a time-bounded lease; `recover_expired_leases()` converts expired `running` leases into `recovered` events with a local notification so another worker can take over.
+- **Retries and dead-letter.** Executor failures append `failed` with exponential backoff (60s base, 1h cap); `claim_retry()` increments attempts up to `max_attempts` (?5), after which the run becomes `dead_letter` with a local notification.
+- **Least capability and approval pause.** `AutomationWorker` requires a recorded `automation.run` policy allow (default deny without `--policy-file`) and only permits `scan|verify|report|write` actions. `write` actions always transition to `paused_for_approval` before any executor call; no auto-approval exists. The bundled local executor performs a read-only verification-evidence metadata check (never launches scanners, writes project files or accesses the network), and returns an evidence hash.
+- **CLI.** `eis job define|list|pause|resume|runs|notifications` and `eis worker` (one bounded pass; `--continuous` refused). Output is metadata-only.
+
+**Consequences.** A nightly job survives a worker restart, produces one run record per slot and pauses before writes. Real scheduled scanner invocations, event-driven triggers and approval resume wiring remain M9 follow-up slices.
 
 ---
 

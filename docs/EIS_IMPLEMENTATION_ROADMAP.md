@@ -267,6 +267,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Durable scheduled and event-driven workflows under the same policy.
 
+**First slice implemented (2026-12-24).** Durable automation job model and bounded worker (ADR-102): migration `0042_automation_jobs` adds append-only job definitions, state events, idempotency keys, run transitions and local notifications; interval/bounded UTC cron schedule evaluation, lease claiming and expiry recovery, exponential-backoff retries and dead-letter, default-deny `automation.run` policy gate, mandatory `paused_for_approval` for `write` actions, and `eis job define|list|pause|resume|runs|notifications` plus `eis worker`. 5 tests in `tests/test_automation.py`. Event-driven triggers, A3 approval resume, real scheduled scanner execution, project health/readiness jobs and M9 acceptance audit remain.
+
 **Depends on.** M7, M8.
 
 **Tasks.** Job model and worker; cron and event triggers; retry/backoff/dead-letter; approval pause/resume; automation definitions; project health schedule; pre-release readiness job; run records; notifications (local only).

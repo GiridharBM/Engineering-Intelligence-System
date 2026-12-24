@@ -328,7 +328,7 @@ def test_migration_0039_to_0040_preserves_records(tmp_path: Path) -> None:
         engine.dispose()
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-            "0041_skill_evolution"
+            "0042_automation_jobs"
         )
         assert (
             connection.execute(
