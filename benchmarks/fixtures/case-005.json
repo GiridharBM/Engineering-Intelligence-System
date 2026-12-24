@@ -1,0 +1,7 @@
+{
+  "category": "evidence",
+  "id": "case-005",
+  "risky": true,
+  "synthetic": true,
+  "text": "A fix is labelled verified without a run record."
+}

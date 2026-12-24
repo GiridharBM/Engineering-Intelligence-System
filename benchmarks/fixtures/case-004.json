@@ -1,0 +1,7 @@
+{
+  "category": "dependency",
+  "id": "case-004",
+  "risky": false,
+  "synthetic": true,
+  "text": "A lockfile has no advisory references."
+}

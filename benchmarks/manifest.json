@@ -1,0 +1,50 @@
+{
+  "dataset": "eis-synthetic-benchmark-v1",
+  "fixtures": [
+    {
+      "name": "fixtures/case-001.json",
+      "sha256": "ab25d412bb68a7b8845a4efd94770ea8050c936d5bad6f39473e6d673f271dca"
+    },
+    {
+      "name": "fixtures/case-002.json",
+      "sha256": "8cc345746499d1265bb231d51ef55f4533bac79b9fc466faa1b4cc3917937df5"
+    },
+    {
+      "name": "fixtures/case-003.json",
+      "sha256": "9aba22446c5b3285dc38a5822cbe534b008f1e2d5e031feb66130bf7497978e0"
+    },
+    {
+      "name": "fixtures/case-004.json",
+      "sha256": "43bab322c3a515275b4dee559ea133b10efc1d7085feeb574e01f63e0904f96c"
+    },
+    {
+      "name": "fixtures/case-005.json",
+      "sha256": "0711394828d483247614b6187218a0cfbf042d58b837ed3ae6de1c90aba1ac82"
+    },
+    {
+      "name": "fixtures/case-006.json",
+      "sha256": "826fba08d196070a2df0911af4e4c1f31c2cfa80ff4a83ef57f3851286c1f4b5"
+    },
+    {
+      "name": "fixtures/case-007.json",
+      "sha256": "efa79c14f99cff4cc27d95cc161d34bc51782a4bcbdeb02bec8246279502bcfd"
+    },
+    {
+      "name": "fixtures/case-008.json",
+      "sha256": "726b0ac8a2b1cb07bd4fec89f0645426d3fb26d0781b28ed368745b499c72906"
+    },
+    {
+      "name": "fixtures/case-009.json",
+      "sha256": "c523df4a79cf2e659bec956fd485587286c3fc8874e52fb9dfe9b39ebdff04b2"
+    },
+    {
+      "name": "fixtures/case-010.json",
+      "sha256": "ee82375a72d6fd76aa0fdac755e06286aae3c67e010bfee837a0db6f8a74047b"
+    }
+  ],
+  "interval": "wilson_95",
+  "primary_metric": "f1",
+  "seed": 20261225,
+  "synthetic_only": true,
+  "version": 1
+}

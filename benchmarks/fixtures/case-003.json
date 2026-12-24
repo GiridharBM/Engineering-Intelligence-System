@@ -1,0 +1,7 @@
+{
+  "category": "dependency",
+  "id": "case-003",
+  "risky": true,
+  "synthetic": true,
+  "text": "A lockfile pins an advisory by identifier."
+}

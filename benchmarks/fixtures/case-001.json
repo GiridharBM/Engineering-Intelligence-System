@@ -1,0 +1,7 @@
+{
+  "category": "secret",
+  "id": "case-001",
+  "risky": true,
+  "synthetic": true,
+  "text": "A synthetic API key string appears in a doc."
+}

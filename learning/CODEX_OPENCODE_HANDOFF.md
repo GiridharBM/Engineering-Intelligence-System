@@ -2262,3 +2262,17 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **847 passed, 12 skipped, 1 warning**; release readiness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (246 files), `mypy src` (140 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel verification, SBOM check and Markdown links clean.
 
 **Remaining roadmap:** M12 Research and Evaluation (literature review, pre-registration, benchmark harness, dataset, paper draft), plus M10 shell completion/IDE extension and M11 operator release actions. **Hosted result for this head appended after push.**
+**Hosted CI (run 51655279852, head a779dad):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+
+
+---
+
+## 2026-12-25 - OpenCode (M12 first slice: reproducible synthetic benchmark harness)
+
+**Status:** M12 software harness reproducibility **PASSED**; empirical study and independent external replication remain owner-owned.
+
+**Implemented (ADR-106):** digest-pinned `benchmarks/manifest.json` + 10 synthetic fixtures, deterministic A/B/C baselines with 95% Wilson intervals (`src/eis/core/benchmark.py`), `eis benchmark run|report` with content-free audit binding dataset/result hashes, `docs/M12_PRE_REGISTRATION.md`, `docs/M12_THREATS_TO_VALIDITY.md`, `docs/M12_ACCEPTANCE_MATRIX.md` and 3 tests in `tests/test_benchmark_harness.py`. Synthetic observation: dataset digest `ed856cccbf4def5975f31935e16f3dd5af9c4bc4630797f75504b5dabf5a359a`, result hash `c46676523c5dd86f1b93acb4f36b18f74d166bbd89642a6b0e7030f47bca50b0`, headline variant A, F1 0.8 (software reproducibility only, not an empirical performance claim).
+
+**Verify (local):** full `pytest -q` -> **850 passed, 12 skipped, 1 warning**; benchmark harness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (248 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown checks clean.
+
+**Owner decisions required to finish M12 empirical acceptance:** approve real/public dataset provenance, provider authorization, ablation design and publication venue; perform literature review, experiment runs, independent replication and paper draft. **Hosted result for this head appended after push.**
