@@ -324,6 +324,9 @@ All routes require the local bearer token. Projects resolve only by registered I
 | `eis risk-accept <project> <item> ...` | No API route; local append-only operator action under `project.risk_accept` |
 | `eis risks <project>` | No API route; local operator-only view |
 | `eis export --preview` | `POST /exports/preview` (metadata-only preview; full export requires explicit approval) |
+| `eis findings <project>` / `eis report security|readiness` / `eis run-status` | `GET /api/v1/findings`, `/api/v1/reports/security`, `/api/v1/reports/readiness`, `/api/v1/verifications/{run_id}` (semantic equivalence; read-only metadata) |
+| Dashboard activity feed / live updates | `GET /api/v1/timeline`, `GET /api/v1/events` (SSE `text/event-stream`, content-free audit frames) |
+| Static dashboard UI | `GET /dashboard`, `GET /dashboard/{asset}` (public static assets only, strict CSP; all data still requires bearer-token API calls) |
 | `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status|watchdog` | No API route; local append-only operator evolution controls |
 | `eis job define|list|pause|resume|runs|notifications`, `eis worker` | No API route; local append-only automation controls under `automation.run` |
 | `eis audit verify` | `GET /audit/verify` |

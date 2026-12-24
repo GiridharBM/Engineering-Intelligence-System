@@ -113,6 +113,8 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-100 | Controlled skill evolution classification, hard gates and Wilson non-inferiority | Accepted |
 | ADR-101 | Evolution watchdog, bounded rollback and append-only decision evidence | Accepted |
 | ADR-102 | Durable automation jobs, idempotent leases, retries and approval pause | Accepted |
+| ADR-103 | Authenticated metadata-only dashboard API parity, activity timeline and SSE | Accepted |
+| ADR-104 | Pinned React/Vite static dashboard with CSP, accessibility and E2E checks | Accepted |
 
 ---
 
@@ -1655,6 +1657,39 @@ and stops automatic evolution when observation is unavailable.
 - **CLI.** `eis job define|list|pause|resume|runs|notifications` and `eis worker` (one bounded pass; `--continuous` refused). Output is metadata-only.
 
 **Consequences.** A nightly job survives a worker restart, produces one run record per slot and pauses before writes. Real scheduled scanner invocations, event-driven triggers and approval resume wiring remain M9 follow-up slices.
+
+---
+
+## ADR-103 ? Authenticated metadata-only dashboard API parity and SSE
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M10 requires a usable interface over the complete capability set without duplicating business logic in the UI. The existing loopback API covers sessions, tasks, approvals, audit, projects, skills and automation, but lacks read paths for verification runs, findings, M7 reports, export preview, activity timeline and live updates.
+
+**Decision.**
+- **Read-path parity.** `src/eis/api_dashboard.py` registers authenticated, strict-query-validated `GET /api/v1/verifications`, `/api/v1/verifications/{run_id}`, `/api/v1/findings`, `/api/v1/reports/security`, `/api/v1/reports/readiness`, `/api/v1/exports/preview` and `/api/v1/timeline` over existing services (`SqliteVerificationStore`, `build_report`, `export_preview`, `activity_timeline`). All fields are metadata-only; no raw scanner output, diffs, prompts or credentials are returned. Unknown query parameters are rejected with 400.
+- **Report fix.** Security reports now include findings from the latest terminal `failed` run as well as `completed` runs, so a failed scan's findings are visible and its run status still fails the readiness item.
+- **Activity timeline and SSE.** `activity_timeline()` merges bounded verification, automation and content-free audit metadata sorted by timestamp, with `truncated` disclosed. `GET /api/v1/events` streams bounded content-free audit frames as `text/event-stream` (`Cache-Control: no-store`), followed by `event: done`. Host header checks and bearer-token auth remain unchanged; settings loading no longer requires a provider for local read routes.
+- **Frontend toolchain.** Owner approved adding a pinned React/Vite/TypeScript toolchain with component, E2E and axe checks plus CI frontend jobs (ADR-104, next slice).
+
+**Consequences.** A new client can add a root, inspect tasks/approvals, review findings/reports and preview exports entirely over the authenticated local API; no capability or approval bypass is introduced.
+
+---
+
+## ADR-104 ? Pinned React/Vite static dashboard with CSP and accessibility checks
+
+**Status:** Accepted 2026-12-25 (toolchain approved by owner).
+
+**Context.** M10 requires a usable React dashboard over the complete capability set, with component tests, E2E with a fake provider, axe checks, keyboard navigation, error/empty/loading states and loopback security. No Node frontend stack existed; adding pinned dependencies and CI jobs was explicitly approved.
+
+**Decision.**
+- **Toolchain.** `web/package.json` + `web/package-lock.json` pin React 19.1, Vite 7.1, TypeScript 5.9, Vitest 3.2, Testing Library 16.3, axe-core 4.10, Playwright 1.55 and `@axe-core/playwright` 4.10. No runtime network or CDN assets; no credentials in UI storage.
+- **Static serving.** `npm --prefix web run build` type-checks, builds and copies `web/dist` into `src/eis/_resources/dashboard` (packaged in the wheel). FastAPI serves `/dashboard` and `/dashboard/{asset}` with a strict CSP (`default-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`), path-traversal rejection, TrustedHost loopback restriction and no token in URLs.
+- **UI.** Nine views (Overview, Projects, Sessions, Approvals, Findings, Knowledge, Skills, Runs, Settings), skip link, `aria-current` navigation, live status region, loading/error/empty states, keyboard-accessible forms and a bounded fetch-based SSE reconnect reader that sends the bearer token in the Authorization header (never in URL or browser storage). Token lives in memory only.
+- **Verification.** 3 Vitest component/axe tests, 1 Playwright E2E/axe test against a real `eis serve` subprocess with `EIS_DISABLE_DOTENV=1`, TypeScript/Vite build, wheel resource verification and a pinned-SHA `frontend` CI job (`actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444`).
+- **Deliberate scope limits.** Project root registration and incident knowledge read paths remain CLI-only operator/security boundaries (no HTTP mutation route for roots; knowledge view discloses this honestly). Consequential approval decisions are reviewed via the API's existing digest-bound routes, not auto-approved by the UI.
+
+**Consequences.** A local user can inspect metadata, tasks, approvals, findings, runs, skills and live audit events in the browser over loopback with WCAG 2.2 AA checks on primary flows; no capability or approval bypass is introduced. CLI shell completion and a dedicated IDE integration package remain M10 follow-up.
 
 ---
 

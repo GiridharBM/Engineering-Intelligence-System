@@ -13,6 +13,7 @@ REQUIRED = (
     "eis/_resources/policies/t2-seccomp-probe.json",
     "eis/_resources/schemas/policy.schema.json",
     "eis/_resources/schemas/policy-decision.schema.json",
+    "eis/_resources/dashboard/index.html",
     "eis/_resources/builtins/root-cause-analysis/SKILL.md",
     "eis/_resources/builtins/root-cause-analysis/eis-manifest.json",
     "eis/_resources/builtins/architecture-review/SKILL.md",

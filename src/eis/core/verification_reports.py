@@ -295,7 +295,7 @@ def build_report(
                 accepted_risk_id=None if risk is None else risk.risk_id,
             )
         )
-        if include_findings and record is not None and record.status == "completed":
+        if include_findings and record is not None and record.status in {"completed", "failed"}:
             for finding in store.list_findings(record.run_id, limit=100):
                 severity_counts[finding.severity] += 1
                 finding_total += 1

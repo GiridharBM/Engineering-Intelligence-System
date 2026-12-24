@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from eis import __version__
+from eis.api_dashboard import register_dashboard_routes
 from eis.config import ConfigurationError, Settings, load_settings
 from eis.core.api_auth import load_or_create_token, token_matches
 from eis.core.approval_review import build_approval_review
@@ -2467,6 +2468,14 @@ def create_app(
     ) -> SkillGrantSummary:
         del payload
         return revoke_user_grant(grant_id)
+
+    register_dashboard_routes(
+        app,
+        database_for=lambda: default_database(load_settings(require_provider=False)),
+        authorize=authorize,
+        strict_query=_strict_skill_query,
+        dist=Path(__file__).resolve().parent / "_resources" / "dashboard",
+    )
 
     return app
 

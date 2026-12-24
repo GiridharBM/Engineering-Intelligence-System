@@ -287,6 +287,8 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Usable interfaces over the complete capability set.
 
+**First slice implemented (2026-12-24).** Authenticated dashboard API parity (ADR-103): `GET /api/v1/verifications`, `/verifications/{run_id}`, `/findings`, `/reports/security`, `/reports/readiness`, `/exports/preview`, `/timeline` and SSE `/events`, all metadata-only with strict query validation, TrustedHost and bearer auth; security reports now include findings from failed terminal runs. 2 tests in `tests/test_api_dashboard.py`. **Second slice implemented (2026-12-25).** Pinned React/Vite static dashboard (ADR-104): nine accessible views, skip link, aria-current navigation, loading/error/empty states, memory-only token, fetch-based SSE reconnect, strict CSP static serving from packaged `eis/_resources/dashboard`, 3 component/axe tests, 1 Playwright E2E/axe test against `eis serve`, pinned frontend CI job and `docs/EIS_INTEGRATION_GUIDE.md`. CLI shell completion and a dedicated IDE integration package remain M10 follow-up.
+
 **Depends on.** M1-M9 (read paths can start earlier).
 
 **Tasks.** React dashboard (overview, projects, session timeline, approvals, findings, knowledge, skills, runs, settings); SSE; accessibility pass; CLI completion and shell completion; OpenCode/IDE integration via public API; activity timeline; error/empty/loading states.
