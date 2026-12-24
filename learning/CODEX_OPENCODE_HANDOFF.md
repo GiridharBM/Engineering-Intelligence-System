@@ -2247,3 +2247,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M10:** CLI shell completion, dedicated IDE extension package, root registration/knowledge remain CLI-only by security design. **M10 is in progress pending hosted CI.**
 
 **Hosted result (appended after push).**
+**Hosted CI (run 51647154044, head ce1c534):** failed only in new `frontend` job step 10 (`npx playwright install --with-deps chromium`: "Playwright does not support chromium on ubuntu26.04-x64"); `test (macos-latest, 3.11)` cancelled with zero steps (capacity, deferred). Fixed by pinning the `frontend` job to `ubuntu-24.04`, verified by CI on the follow-up commit.
