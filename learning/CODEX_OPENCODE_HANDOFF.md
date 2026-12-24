@@ -2276,3 +2276,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **850 passed, 12 skipped, 1 warning**; benchmark harness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (248 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown checks clean.
 
 **Owner decisions required to finish M12 empirical acceptance:** approve real/public dataset provenance, provider authorization, ablation design and publication venue; perform literature review, experiment runs, independent replication and paper draft. **Hosted result for this head appended after push.**
+**Hosted CI (run 51660046029, head 5bc8c2b):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).
