@@ -990,7 +990,7 @@ def test_restart_append_only_migration_and_registry_semantics_preserved(
             command.upgrade(config, "head")
         with migrated.connect() as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-                "0040_accepted_risks"
+                "0041_skill_evolution"
             )
             tables_after = {
                 row[0]

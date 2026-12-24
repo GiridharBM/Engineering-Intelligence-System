@@ -340,7 +340,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0040_accepted_risks"
+            == "0041_skill_evolution"
         )
         tables = {
             row[0]

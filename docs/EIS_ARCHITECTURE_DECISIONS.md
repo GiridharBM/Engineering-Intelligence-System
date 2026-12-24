@@ -110,6 +110,8 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-097 | Bounded offline container-build verification with pinned engine/Dockerfile/base image and safe image-ID evidence | Accepted |
 | ADR-098 | Evidence-linked security/readiness reports and metadata-only C2 export preview | Accepted |
 | ADR-099 | Append-only policy-gated accepted-risk workflow with expiry | Accepted |
+| ADR-100 | Controlled skill evolution classification, hard gates and Wilson non-inferiority | Accepted |
+| ADR-101 | Evolution watchdog, bounded rollback and append-only decision evidence | Accepted |
 
 ---
 
@@ -1572,6 +1574,68 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Expiry and disclosure.** Only risks with `expires_at > now` apply; `eis risks <project_id>` is a local operator-only view of rationale/approver/expiry, while reports and export previews expose only the count and item state, never rationale text.
 
 **Consequences.** Accepted risks are auditable, revocable only by expiry (not deletion), and cannot fabricate a passing assessment. Operator C2 consent and external export remain separate requirements.
+
+---
+
+## ADR-100 ? Controlled skill evolution classification and hard gates
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M8 requires bounded, evidence-backed skill improvement inside the existing
+permission boundary. A candidate that expands capabilities, adds executable code or changes
+policy must never auto-activate, and "2/2 passed" must never be enough evidence.
+
+**Decision.**
+- **Migration `0041_skill_evolution`.** Append-only STRICT tables for proposals, decisions,
+  watchdog outcomes and freeze/kill-switch state, with update/delete triggers and content-free
+  audit references. Historical migrations `0031`?`0040` are untouched.
+- **Content-derived classification.** `classify_change()` reads a bounded local skill directory
+  into a content-addressed `PackageSnapshot` and computes E0?E5 strictly from entries and tool
+  bindings: manifest security fields ? E5, `scripts/` or entrypoint changes ? E4, added
+  capabilities/tools/files ? E3, read-only behavioural changes ? E2, description/trigger
+  changes ? E1, otherwise E0. Existing evaluation cases may never be deleted or modified.
+- **Statistical gate.** 95% Wilson interval with `n ? 30` per arm and lower bound ?
+  `active_rate ? 0.05`; automatic activation additionally requires ?20 recorded active
+  executions, a passing static-suite mutation check (`mutation_check`), zero critical
+  failures and zero unexpected policy denials. E0/E1 only are automatically eligible; E2 is
+  approval-gated by default; E3/E4/E5 always require human approval (E4 also T2, E5 also ADR).
+  Automatic activation additionally requires a recorded `skill.evolve` policy allow.
+- **Controls.** Skill freeze and global kill switch block proposals and decisions immediately;
+  rate limits of ?3 candidates per skill per week and ?1 active proposal prevent probing.
+  Candidate generation with a cloud model remains disabled without C2 consent.
+- **CLI.** `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status` print
+  metadata only (no private rationale, diff text or paths).
+
+**Consequences.** Permission expansion and executable changes cannot auto-activate; every
+decision binds candidate/diff/audit hashes. T2 evaluation of E4 candidates against real
+packages remains operator-verified on a Linux T2 host.
+
+---
+
+## ADR-101 ? Evolution watchdog and bounded rollback
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M8 acceptance requires a simulated skill regression to roll back within the
+watchdog window, with the previous version still resolvable and every decision evidenced.
+
+**Decision.**
+- **Watchdog assessment.** `assess_watchdog()` compares the activation window (20 executions
+  for E0/E1, 50 for E2?E5) against the pre-activation baseline: any critical failure or
+  integrity alert, >10 percentage-point verification drop, >2? policy denials, >2? human
+  corrections or >2? p95 duration triggers immediate rollback; missing observation yields
+  `rolled_back/observation_unavailable` (fail closed).
+- **Bounded rollback.** `execute_rollback()` reuses `activate_skill()` to restore the recorded
+  base package pointer; if the base target is missing or invalid, it disables the skill via
+  `deactivate_skill()`. Rollback is never a deletion: an append-only `skill_evolution_watchdog`
+  row with a content-derived `evidence_hash` and content-free audit event preserves the
+  decision. `eis skill watchdog` provides a bounded CLI harness for simulated windows.
+- **Limitations.** Watchdog inputs are explicit observation windows in this slice; automated
+  ingestion from live `SkillExecutionRecord`/invocation streams, evolving evaluation
+  dashboards and T2-run E4 evaluations remain later work.
+
+**Consequences.** Regression rollback restores a resolvable prior pointer, records evidence,
+and stops automatic evolution when observation is unavailable.
 
 ---
 

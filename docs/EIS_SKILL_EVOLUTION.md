@@ -1,7 +1,7 @@
 # EIS Skill Evolution
 
-Version: 1.0 (M0 baseline)
-Status: Baseline
+Version: 1.1 (M8 first slice)
+Status: Partially implemented (ADR-100/101): content-derived classification, hard gates, Wilson non-inferiority, append-only proposals/decisions/watchdog, freeze/kill switch and rollback are implemented; T2-run E4 evaluation, live watchdog ingestion, A5 approval wiring and dashboard data remain M8 work.
 Related: [EIS_SKILL_SYSTEM.md](EIS_SKILL_SYSTEM.md), [EIS_EXECUTION_AND_PERMISSION_MODEL.md](EIS_EXECUTION_AND_PERMISSION_MODEL.md), [EIS_ARCHITECTURE_DECISIONS.md](EIS_ARCHITECTURE_DECISIONS.md)
 
 ---
