@@ -2248,3 +2248,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (appended after push).**
 **Hosted CI (run 51647154044, head ce1c534):** failed only in new `frontend` job step 10 (`npx playwright install --with-deps chromium`: "Playwright does not support chromium on ubuntu26.04-x64"); `test (macos-latest, 3.11)` cancelled with zero steps (capacity, deferred). Fixed by pinning the `frontend` job to `ubuntu-24.04`, verified by CI on the follow-up commit.
+**Hosted CI (run 51649842509, head 41fbdeb):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved). Created `docs/M10_ACCEPTANCE_MATRIX.md`.
