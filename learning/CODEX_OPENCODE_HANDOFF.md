@@ -2146,3 +2146,12 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** the evidence-linked M7 acceptance audit. **M7 remains in progress until that audit passes.**
 
 **Hosted result (appended after push).**
+**Hosted CI (run 51600871498, head 1b7e42a):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
+
+---
+
+## 2026-12-24 - OpenCode (M7 software acceptance audit)
+
+**Status:** M7 software acceptance **PASSED**; operator-owned real-tool/host/C2/external controls remain separately unverified.
+
+**Audit:** created `docs/M7_ACCEPTANCE_MATRIX.md` tracing every M7 roadmap requirement, FR-VERIFY-01..06 and the roadmap acceptance statement to ADRs 089?099, migrations `0031`?`0040`, implementation and executable tests (828 passed, 12 skipped locally; 64 M7 verification tests). Separated software acceptance from operator requirements: approved real scanner/runtime/SDK/engine identities and T2 host, external C2 export with consent, S3 Object Lock retention and GitHub branch protection. Recorded four defects found and fixed during the M7 work (gateway profile-ID mismatch, late Flutter error events, hosted Gitleaks sentinel, default-deny risk acceptance) and exact hosted CI runs `51591353899`, `51597169870`, `51600871498`.
