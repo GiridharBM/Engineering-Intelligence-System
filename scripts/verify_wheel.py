@@ -64,6 +64,7 @@ REQUIRED = (
     "eis/storage/migrations/versions/0039_container_build_runner.py",
     "eis/storage/migrations/versions/0040_accepted_risks.py",
     "eis/storage/migrations/versions/0041_skill_evolution.py",
+    "eis/storage/migrations/versions/0042_automation_jobs.py",
     "eis/core/verification.py",
     "eis/core/egress.py",
     "eis/storage/egress_ledger.py",

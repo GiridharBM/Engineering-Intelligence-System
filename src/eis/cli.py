@@ -50,6 +50,15 @@ from eis.core.audit_anchor import (
 )
 from eis.core.audit_anchor_s3 import build_s3_object_lock_sink, load_s3_object_lock_config
 from eis.core.audit_chain import AuditIntegrityError
+from eis.core.automation import (
+    AUTOMATION_VERSION,
+    AutomationError,
+    AutomationJob,
+    AutomationOutcome,
+    AutomationRun,
+    AutomationStore,
+    AutomationWorker,
+)
 from eis.core.backup import (
     BackupError,
     create_backup,
@@ -388,6 +397,131 @@ def doctor() -> None:
     if not runtime_outside_repository:
         typer.echo("error: runtime data directory is inside the repository", err=True)
         raise typer.Exit(1)
+
+
+def _automation_store() -> AutomationStore:
+    return AutomationStore(default_database(load_settings(require_provider=False)))
+
+
+def _automation_executor(job: AutomationJob, run: AutomationRun) -> AutomationOutcome:
+    """Read-only local evidence check; never launches scanners or writes project files."""
+
+    runs = SqliteVerificationStore(
+        default_database(load_settings(require_provider=False))
+    ).list_runs(project_id=job.project_id, limit=50)
+    completed = [
+        r
+        for r in runs
+        if r.status == "completed"
+        and r.scanner_id in {"gitleaks", "semgrep", "osv-scanner", "trivy"}
+    ]
+    evidence = hashlib.sha256(
+        json.dumps(
+            [(r.run_id, r.scanner_id, r.output_sha256) for r in completed], sort_keys=True
+        ).encode("utf-8")
+    ).hexdigest()
+    if job.action == "report":
+        return AutomationOutcome("completed", "local_report_check", evidence)
+    return AutomationOutcome(
+        "completed" if completed else "failed",
+        "verification_evidence_present" if completed else "no_completed_verification",
+        evidence,
+    )
+
+
+@app.command("worker")
+def worker(
+    continuous: bool = typer.Option(False, "--continuous", help="Unsupported continuous mode."),
+    worker_id: str = typer.Option("worker-local", min=1, max=64),
+    policy_file: Path | None = typer.Option(  # noqa: B008
+        None, "--policy-file", exists=True, dir_okay=False, resolve_path=True
+    ),
+) -> None:
+    """Run one bounded local automation pass (default-deny without --policy-file)."""
+    if continuous:
+        typer.echo("worker_error: continuous_mode_unsupported", err=True)
+        raise typer.Exit(1)
+    store = _automation_store()
+    automation = AutomationWorker(
+        store,
+        worker_id=worker_id,
+        policy=_skill_policy(policy_file)[0],
+        executor=_automation_executor,
+    )
+    try:
+        counts = automation.run_once()
+    except (AutomationError, AuditIntegrityError) as exc:
+        typer.echo(f"worker_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"automation_version={AUTOMATION_VERSION} worker_id={worker_id} "
+        f"scheduled={counts['scheduled']} retried={counts['retried']} "
+        f"paused={counts['paused']} dead_letter={counts['dead_letter']}"
+    )
+
+
+@app.command("job")
+def job(
+    action: str = typer.Argument(...),
+    name: str | None = typer.Argument(None),
+    project: str | None = typer.Option(None, "--project"),
+    job_action: str | None = typer.Option(None, "--action"),
+    interval: int | None = typer.Option(None, "--interval", min=1, max=1440),
+    cron: str | None = typer.Option(None, "--cron"),
+    max_attempts: int = typer.Option(3, min=1, max=5),
+) -> None:
+    """Define, inspect and control durable automation jobs."""
+    store = _automation_store()
+    try:
+        if action == "define":
+            if not name or not project or not job_action or (interval is None) == (cron is None):
+                typer.echo("job_error: invalid_definition", err=True)
+                raise typer.Exit(1)
+            kind, expr = (
+                ("interval", str(interval)) if interval is not None else ("cron", cron or "")
+            )
+            record = store.define_job(
+                name, project, job_action, kind, expr, max_attempts=max_attempts
+            )
+            typer.echo(
+                f"job_id={record.job_id} name={record.name} project={record.project_id} "
+                f"action={record.action} schedule={record.schedule_kind}:{record.schedule_expr} "
+                f"max_attempts={record.max_attempts}"
+            )
+        elif action == "list":
+            for record in store.active_jobs():
+                typer.echo(
+                    f"job_id={record.job_id} name={record.name} project={record.project_id} "
+                    f"action={record.action} schedule={record.schedule_kind}:{record.schedule_expr}"
+                )
+            typer.echo(f"jobs={len(store.active_jobs())}")
+        elif action in {"pause", "resume"}:
+            if not name:
+                typer.echo("job_error: invalid_name", err=True)
+                raise typer.Exit(1)
+            state_id = store.set_enabled(name, action == "resume")
+            state = "enabled" if action == "resume" else "disabled"
+            typer.echo(f"state_id={state_id} name={name} state={state}")
+        elif action == "runs":
+            for run in store.list_runs(name=name):
+                typer.echo(
+                    f"run_id={run.run_id} job_id={run.job_id} status={run.status} "
+                    f"attempt={run.attempt}/{run.max_attempts} reason={run.reason_code or 'none'} "
+                    f"evidence={run.evidence_hash or 'none'}"
+                )
+            typer.echo(f"runs={len(store.list_runs(name=name))}")
+        elif action == "notifications":
+            for note in store.notifications():
+                typer.echo(
+                    f"notif_id={note['job_id']} run_id={note['run_id']} "
+                    f"kind={note['kind']} audit_seq={note['audit_seq']}"
+                )
+        else:
+            typer.echo("job_error: unsupported_action", err=True)
+            raise typer.Exit(1)
+    except (AutomationError, AuditIntegrityError) as exc:
+        typer.echo(f"job_error: {getattr(exc, 'code', str(exc))}", err=True)
+        raise typer.Exit(1) from None
 
 
 @app.command("provider-check")

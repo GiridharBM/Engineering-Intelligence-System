@@ -2188,3 +2188,23 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **835 passed, 12 skipped, 1 warning**; evolution + prior skill suites -> **67 passed, 2 skipped**; `ruff check .`, `ruff format --check .` (232 files), `mypy src` (136 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
 
 **Remaining M8/M9:** operator T2 evaluation of E4 executable packages, dedicated evolution A5 approval action bound to proposal hashes, periodic watchdog scheduling/correction-stream ingestion, cloud-model C2 consent; then M9 Automation. **Hosted result for this audit appended after push.**
+**Hosted CI (run 51618008787, head 9c1b871):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+
+
+---
+
+## 2026-12-24 - OpenCode (M9 first slice: durable automation jobs and bounded worker)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Reconciliation:** M8 software acceptance passed at `9c1b871` (`docs/M8_ACCEPTANCE_MATRIX.md`), with operator-owned T2/A5/C2 controls and zero-step macOS cancellations separated. Confirmed M9 (Automation) as the next roadmap milestone.
+
+**Implemented:** `src/eis/core/automation.py` and migration `0042_automation_jobs` (append-only job definitions, state events, idempotency keys, run transitions and local notifications with update/delete triggers and content-free audit). Interval (1?1440 min) and bounded 5-field UTC cron schedule evaluation; idempotency-keyed run creation (`sched:<job>:<slot>`) suppressing duplicates across worker restarts; time-bounded leases with `recover_expired_leases()`; exponential-backoff retries (60s base, 1h cap) and dead-letter after ?5 attempts; default-deny `automation.run` policy gate; mandatory `paused_for_approval` for `write` actions before any executor call; read-only local executor that binds verification evidence metadata without launching scanners, writes or network. CLI adds `eis job define|list|pause|resume|runs|notifications` and `eis worker` (`--continuous` refused).
+
+**Tests and docs:** new `tests/test_automation.py` (5 tests) covers schedule/backoff validation, nightly scan duplicate suppression and restart lease recovery, approval pause, retries/dead-letter/policy denial/append-only audit, CLI workflow and migration `0041`->`0042`. Added ADR-102 and updated the roadmap, schema, security architecture, threat model, API specification, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** full `pytest -q` -> **840 passed, 12 skipped, 1 warning**; automation + evolution + storage + report focused selection -> **26 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 235 files already formatted; `mypy src` -> 138 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; pip-audit clean; wheel verification passed; Markdown links and ADR-102 checked.
+
+**Remaining M9:** event-driven triggers, A3 approval pause/resume wiring, real scheduled scanner invocation, project health and pre-release readiness jobs, automation templates, M9 acceptance audit. **M9 remains in progress.**
+
+**Hosted result (appended after push).**

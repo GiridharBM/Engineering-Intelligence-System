@@ -85,7 +85,7 @@ append-only; `test_migration_0040_to_0041_preserves_records` proves historical r
 - `0c62e4f` (M8 first slice), run `51611927228`: completed, all jobs succeeded except
   `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per
   standing instruction; macOS coverage and workflow preserved).
-- Final hosted result for the acceptance matrix commit is appended to the handoff.
+- `9c1b871` (recorded watchdog ingestion + this matrix), run `51618008787`: all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 ---
 

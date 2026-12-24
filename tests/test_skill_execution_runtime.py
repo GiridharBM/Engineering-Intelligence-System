@@ -1069,7 +1069,7 @@ def test_restart_append_only_migration_and_wheel_config(
             command.upgrade(config, "head")
         with legacy.connect() as connection:
             assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
-                "0041_skill_evolution"
+                "0042_automation_jobs"
             )
             tables = {
                 row[0]
