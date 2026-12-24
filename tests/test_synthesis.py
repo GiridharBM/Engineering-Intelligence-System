@@ -768,7 +768,7 @@ def test_migration_upgrade_and_wheel_packaging(tmp_path: Path) -> None:
     with sqlite3.connect(legacy_path) as connection:
         assert (
             connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            == "0038_flutter_test_runner"
+            == "0039_container_build_runner"
         )
         tables = {
             row[0]

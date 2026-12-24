@@ -107,6 +107,7 @@ An ADR is required for any change that alters a module boundary, a persisted sch
 | ADR-094 | Bounded Node.js test verification through the built-in test runner and the shared structured ledger | Accepted |
 | ADR-095 | Bounded Java JUnit verification: approved launcher JAR, aggregated confined reports and shared test ledger | Accepted |
 | ADR-096 | Bounded Flutter machine-JSON test verification with strict protocol validation and T2-only offline isolation | Accepted |
+| ADR-097 | Bounded offline container-build verification with pinned engine/Dockerfile/base image and safe image-ID evidence | Accepted |
 
 ---
 
@@ -1521,6 +1522,24 @@ On Windows, T1 is **not** a security boundary and is labelled as such; untrusted
 - **Evidence provenance.** Local Flutter 3.47.7 (Dart 3.13.5) was exercised offline in a disposable probe project with pre-resolved dependencies using the exact fixed argv: a passing suite yielded protocol `0.1.1`, a hidden `loading` test and one visible pass; a mixed suite yielded one pass, one `error` event/failure, one skip and `done.success=false`, all normalized exactly. Automated local tests use fake-runner protocol streams because T2 is unavailable on this Windows host, so the gateway execution path remains unverified locally; an incompatible SDK cannot produce a pass.
 
 **Consequences.** Four language test runners and four scanners now share the verification framework. Container verification, readiness/security reports, accepted-risk workflow, export preview and the M7 acceptance audit remain.
+
+---
+
+## ADR-097 ? Bounded offline container-build verification
+
+**Status:** Accepted 2026-12-24.
+
+**Context.** M7 continues with container builds. A permissive build command could pull mutable images, reach the network, execute arbitrary Dockerfile instructions or leak build logs and paths into the ledger.
+
+**Decision.**
+- **Runner contract.** Operator-approved absolute engine (`EIS_CONTAINER_PATH`/`EIS_CONTAINER_SHA256`), absolute Dockerfile at the registered project root (`EIS_CONTAINER_DOCKERFILE`/`EIS_CONTAINER_DOCKERFILE_SHA256`) and digest-pinned base image (`EIS_CONTAINER_BASE_IMAGE` of the form `name@sha256:<64hex>`) are required. Fixed argv: `<engine> build --pull=false --network=none --no-cache --progress=plain --file <approved Dockerfile> --iidfile <fresh EIS dir>/image-id.txt <project root>`. No pull, cache reuse, network, custom build target, build-arg, tag, shell or caller argument. Engine identity is checked before and after execution; Dockerfile bytes are digest-verified before the build.
+- **Execution path.** Runs through `ExecutionGateway` with registered roots, `project.verify` policy, audit integrity, minimal env and output/time bounds. Untrusted projects still require T2 and fail closed with `unavailable/isolation_unavailable`; a container build against the local daemon is only possible for operator-trusted project roots.
+- **Ledger migration `0039`.** The append-only verification tables admit `container-build` while preserving historical migrations `0031`-`0038`, records, constraints, indexes, triggers and audit; `verification_test_results` is reused with one normalized build-check count.
+- **Safe evidence.** `normalize_container_build()` accepts only one canonical `sha256:<64hex>` image ID from the fresh per-invocation `--iidfile` (bounded to 512 bytes); build output, Dockerfile text, paths, labels and image layers are discarded. A pass requires a valid image ID and exit code 0; missing, malformed, oversized, truncated, timed-out, cleanup-failed, changed-engine or exit-inconsistent evidence never passes. Counts, duration, image-ID hash and `container_no_coverage_data` limitation commit atomically with content-free audit; explicit `verification_unverified` recovery never reruns a build.
+- **CLI.** `eis verify <project_id> --scanner container` prints safe metadata only and returns nonzero unless evidence supports a pass.
+- **Trust boundaries and limitations.** The container engine/daemon, its socket/credentials, the digest-pinned base image and the operator-approved Dockerfile are trusted operator state; EIS does not install images or inspect instructions executed by `RUN` steps. Network isolation of build steps depends on the engine honouring `--network=none`, and `--pull=false` depends on the pinned base image already being present locally. The engine runs as a host CLI; T2 protects untrusted project code, not a compromised daemon.
+
+**Consequences.** Container builds join the shared verification ledger. Readiness/security reports, accepted-risk workflow, export preview and the M7 acceptance audit remain.
 
 ---
 

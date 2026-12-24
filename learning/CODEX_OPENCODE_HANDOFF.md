@@ -2109,3 +2109,22 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted CI (run 51588745341, head 6230e81):** every job succeeded except `security` (9 steps, failed at `gitleaks/gitleaks-action` `generic-api-key` in `tests/test_flutter_verification.py:45` due to the hex-suffixed sentinel string `EIS-PRIVATE-SENTINEL-7f3a`). The sentinel was replaced with the non-key-shaped `FLUTTER-PRIVATE-SENTINEL` and focused tests re-run; all macOS zero-step cancellations are deferred per standing instruction.
 **Hosted CI (run 51591353899, head 983c26c):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
+
+
+---
+
+## 2026-12-24 - OpenCode (M7 ninth slice: bounded offline container-build verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Implemented:** `ContainerBuildConfig`/`container_build_profile` with operator-approved absolute engine (`EIS_CONTAINER_PATH`/`EIS_CONTAINER_SHA256`), Dockerfile digest (`EIS_CONTAINER_DOCKERFILE`/`EIS_CONTAINER_DOCKERFILE_SHA256`, Dockerfile required at the registered project root) and `name@sha256:` base image (`EIS_CONTAINER_BASE_IMAGE`). Fixed offline argv `--pull=false --network=none --no-cache --progress=plain --file <Dockerfile> --iidfile <fresh EIS dir>/image-id.txt <project root>` runs through `ExecutionGateway` (policy, integrity, registered roots, T2-for-untrusted); engine identity is checked before/after and Dockerfile bytes are digest-verified. `normalize_container_build()` accepts only a single canonical `sha256:<64hex>` image ID (?512 bytes), discarding build logs, Dockerfile text and paths. Migration `0039_container_build_runner` admits `container-build` with all historical migrations/records preserved; structured test-result persistence, audit-atomic writes and explicit unverified recovery are reused. CLI adds `eis verify <project_id> --scanner container` with metadata-only output.
+
+**Tests and docs:** new `tests/test_container_verification.py` (6 tests) covers canonical image-ID validation, fixed offline profile, evidence mapping and privacy, engine identity/timeout/overflow/cleanup/policy/isolation failures, audit rollback and restart recovery, CLI configuration, and migration `0038`->`0039`. Added ADR-097 and updated the roadmap, schema, execution permissions, security architecture, threat model, API specification, README, CHANGELOG and learning guide 07.
+
+**Verify (local):** full `pytest -q` -> **824 passed, 12 skipped, 1 warning**; container + Flutter + prior runner/verification focused selection -> **60 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 226 files already formatted; `mypy src` -> 132 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; pip-audit clean; wheel verification passed; Markdown links and ADR-097 checked.
+
+**Honest evidence limit:** no container engine/daemon was available locally, so all build evidence is fake-runner-only; an incompatible engine, missing pinned base image or missing T2 cannot pass. The engine/daemon, its socket/credentials, the pinned base image and the approved Dockerfile are trusted operator state; `--network=none` and `--pull=false` depend on the engine honoring those flags, and T2 protects untrusted project code, not a compromised daemon.
+
+**Remaining M7:** readiness/security reports, accepted-risk workflow, export preview, then the M7 acceptance audit. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

@@ -13,6 +13,7 @@ normalized findings reach the ledger.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import tempfile
 import time
@@ -40,6 +41,7 @@ from eis.core.verification import (
     aggregate_junit_reports,
     classify_scanner_exit,
     database_modified_ms,
+    normalize_container_build,
     normalize_flutter_machine,
     normalize_junit_xml,
     normalize_osv,
@@ -63,6 +65,7 @@ PYTEST_PROFILE_ID = "pytest"
 NODE_TEST_PROFILE_ID = "node-test"
 JAVA_TEST_PROFILE_ID = "java-test"
 FLUTTER_TEST_PROFILE_ID = "flutter-test"
+CONTAINER_BUILD_PROFILE_ID = "container-build"
 
 
 def flutter_test_profile(config: GitleaksConfig) -> CommandProfile:
@@ -88,6 +91,48 @@ def flutter_test_profile(config: GitleaksConfig) -> CommandProfile:
         output_cap_bytes=config.max_output_bytes,
         minimum_tier="T2",
         needs_writable_workspace=True,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
+
+
+@dataclass(frozen=True)
+class ContainerBuildConfig:
+    executable: Path
+    approved_sha256: str
+    dockerfile: Path
+    dockerfile_sha256: str
+    base_image: str
+    max_output_bytes: int = 4 * 1024 * 1024
+    timeout_seconds: int = 900
+
+
+def container_build_profile(config: ContainerBuildConfig, iidfile: Path) -> CommandProfile:
+    """Fixed offline build argv with a digest-pinned engine, Dockerfile and base image."""
+    if not isinstance(config, ContainerBuildConfig):
+        raise VerificationError("invalid_config")
+    if not Path(config.executable).is_absolute() or not Path(config.dockerfile).is_absolute():
+        raise VerificationError("invalid_config")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}", config.base_image):
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=CONTAINER_BUILD_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "build",
+            "--pull=false",
+            "--network=none",
+            "--no-cache",
+            "--progress=plain",
+            "--file",
+            str(config.dockerfile),
+            "--iidfile",
+            str(iidfile),
+            str(config.dockerfile.parent),
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T1",
+        needs_writable_workspace=False,
         env_allowlist=GITLEAKS_ENV_ALLOWLIST,
     )
 
@@ -699,7 +744,13 @@ class PytestVerifier:
         config: PytestConfig,
         runner_kind: str = "pytest",
     ) -> None:
-        if runner_kind not in {"pytest", "node-test", "java-test", "flutter-test"}:
+        if runner_kind not in {
+            "pytest",
+            "node-test",
+            "java-test",
+            "flutter-test",
+            "container-build",
+        }:
             raise VerificationError("invalid_config")
         self._runner_factory = runner_factory
         self._policy = policy
@@ -711,6 +762,7 @@ class PytestVerifier:
             "node-test": NODE_TEST_PROFILE_ID,
             "java-test": JAVA_TEST_PROFILE_ID,
             "flutter-test": FLUTTER_TEST_PROFILE_ID,
+            "container-build": CONTAINER_BUILD_PROFILE_ID,
         }[runner_kind]
 
     def run(
@@ -784,7 +836,12 @@ class PytestVerifier:
         report_dir = Path(tempfile.mkdtemp(prefix="eis-pytest-"))
         java_reports = self._runner_kind == "java-test"
         flutter_machine = self._runner_kind == "flutter-test"
-        report_path = report_dir if (java_reports or flutter_machine) else report_dir / "report.xml"
+        container_build = self._runner_kind == "container-build"
+        report_path = (
+            report_dir
+            if (java_reports or flutter_machine)
+            else report_dir / ("image-id.txt" if container_build else "report.xml")
+        )
         aggregate_sha256: str | None = None
         aggregate_bytes: int | None = None
         flutter_runner_failed = False
@@ -818,6 +875,18 @@ class PytestVerifier:
                     tests = flutter_run.tests
                     flutter_runner_failed = flutter_run.runner_failed
                     flutter_done_success = flutter_run.done_success
+            elif container_build:
+                iidfile = report_dir / "image-id.txt"
+                try:
+                    if not iidfile.is_file():
+                        report_error = "report_missing"
+                    else:
+                        raw = iidfile.read_bytes()
+                        tests = normalize_container_build(raw)
+                except OSError:
+                    report_error = "report_unreadable"
+                except VerificationError as exc:
+                    report_error = exc.code
             elif java_reports:
                 try:
                     aggregated = aggregate_junit_reports(report_dir)
@@ -880,7 +949,7 @@ class PytestVerifier:
                 status, reason = "failed", "runner_failed"
             else:
                 status, reason = "completed", "tests_passed"
-        elif self._runner_kind in {"node-test", "java-test"}:
+        elif self._runner_kind in {"node-test", "java-test", "container-build"}:
             if tests is None or tests.total == 0:
                 status, reason = "failed", "no_tests"
             elif tests.failed or tests.errors:
@@ -911,7 +980,10 @@ class PytestVerifier:
             status, reason = "completed", "tests_passed"
         if cleanup_error is not None and status == "completed":
             status, reason = "failed", "cleanup_failed"
-        prefix = "flutter" if self._runner_kind == "flutter-test" else "pytest"
+        prefix = {
+            "flutter-test": "flutter",
+            "container-build": "container",
+        }.get(self._runner_kind, "pytest")
         limitations = [f"{prefix}_no_coverage_data"]
         if tests is not None and tests.skipped:
             limitations.append(f"{prefix}_skipped_tests")
