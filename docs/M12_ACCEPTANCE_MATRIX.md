@@ -53,7 +53,7 @@ verification, Markdown link checks and frontend checks all pass.
 
 ## 4. Hosted CI record
 
-Hosted CI run for the final M12 head is appended to the handoff. Prior M11 head
+- `5bc8c2b` (M12 harness + this matrix), run `51660046029`: **ALL_JOBS_SUCCESS** (attempt 1, including frontend and macOS). Prior M11 head
 `a779dad` run `51655279852` passed all non-macOS jobs, including `frontend`, with only
 zero-step macOS capacity cancellations (deferred).
 
