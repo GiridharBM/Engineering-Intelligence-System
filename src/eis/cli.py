@@ -2853,36 +2853,60 @@ def skill_evolution_status(skill_name: str | None = typer.Argument(None)) -> Non
         typer.echo(f"state_id={state_id} target={target or 'global'} state={state} audit_seq={seq}")
 
 
+@skill_app.command("evolution-dashboard")
+def skill_evolution_dashboard(skill_name: str | None = typer.Argument(None)) -> None:
+    """Metadata-only evolution dashboard data from append-only records."""
+    from eis.core.skill_evolution import evolution_summary
+
+    typer.echo(json.dumps(evolution_summary(_evolution_store(), skill_name), sort_keys=True))
+
+
 @skill_app.command("watchdog")
 def skill_watchdog(
     skill_name: str = typer.Argument(...),
     proposal_id: str = typer.Argument(...),
-    baseline_pass: int = typer.Option(..., min=0),
-    baseline_total: int = typer.Option(..., min=1),
-    recent_pass: int = typer.Option(..., min=0),
-    recent_total: int = typer.Option(..., min=1),
+    baseline_pass: int = typer.Option(0, min=0),
+    baseline_total: int = typer.Option(0, min=0),
+    recent_pass: int = typer.Option(0, min=0),
+    recent_total: int = typer.Option(0, min=0),
     critical_failure: bool = typer.Option(False, "--critical-failure"),
     integrity_alert: bool = typer.Option(False, "--integrity-alert"),
     base_package: str | None = typer.Option(None, "--base-package"),
+    from_records: bool = typer.Option(False, "--from-records"),
 ) -> None:
-    """Assess a simulated watchdog window and roll back on regression."""
+    """Assess a simulated or recorded watchdog window and roll back on regression."""
+    from eis.core.skill_evolution import observations_from_executions
+
     store = _evolution_store()
     try:
         proposal = store.get_proposal(proposal_id)
-        if baseline_pass > baseline_total or recent_pass > recent_total:
-            raise EvolutionError("invalid_sample")
-        baseline = [
-            ExecutionObservation(verification_passed=i < baseline_pass)
-            for i in range(baseline_total)
-        ]
-        recent = [
-            ExecutionObservation(
-                verification_passed=i < recent_pass,
-                critical_failure=critical_failure and i == 0,
-                integrity_alert=integrity_alert and i == 0,
+        if from_records:
+            records = [
+                record
+                for record in _skill_package_store().list_skill_executions(limit=100)
+                if record.skill_name == skill_name
+            ]
+            before = [r for r in records if r.started_at_ms <= proposal.created_at]
+            after = [r for r in records if r.started_at_ms > proposal.created_at]
+            baseline = observations_from_executions(before)
+            recent = observations_from_executions(after)
+        else:
+            if baseline_pass > baseline_total or recent_pass > recent_total:
+                raise EvolutionError("invalid_sample")
+            if baseline_total < 1 or recent_total < 1:
+                raise EvolutionError("invalid_sample")
+            baseline = tuple(
+                ExecutionObservation(verification_passed=i < baseline_pass)
+                for i in range(baseline_total)
             )
-            for i in range(recent_total)
-        ]
+            recent = tuple(
+                ExecutionObservation(
+                    verification_passed=i < recent_pass,
+                    critical_failure=critical_failure and i == 0,
+                    integrity_alert=integrity_alert and i == 0,
+                )
+                for i in range(recent_total)
+            )
         result = assess_watchdog(
             baseline,
             recent,
