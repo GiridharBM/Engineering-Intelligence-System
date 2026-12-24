@@ -40,6 +40,7 @@ from eis.core.verification import (
     aggregate_junit_reports,
     classify_scanner_exit,
     database_modified_ms,
+    normalize_flutter_machine,
     normalize_junit_xml,
     normalize_osv,
     normalize_semgrep,
@@ -61,6 +62,34 @@ TRIVY_PROFILE_ID = "trivy"
 PYTEST_PROFILE_ID = "pytest"
 NODE_TEST_PROFILE_ID = "node-test"
 JAVA_TEST_PROFILE_ID = "java-test"
+FLUTTER_TEST_PROFILE_ID = "flutter-test"
+
+
+def flutter_test_profile(config: GitleaksConfig) -> CommandProfile:
+    """Fixed offline Flutter test argv: machine JSON, no pub, no analytics.
+
+    Flutter writes `.dart_tool` and build caches, so T2 isolation with a
+    disposable writable copy is mandatory; without a capable T2 backend the
+    gateway refuses execution (`isolation_unavailable`).
+    """
+    if not isinstance(config, GitleaksConfig) or not Path(config.executable).is_absolute():
+        raise VerificationError("invalid_config")
+    return CommandProfile(
+        profile_id=FLUTTER_TEST_PROFILE_ID,
+        argv=(
+            str(config.executable),
+            "--suppress-analytics",
+            "test",
+            "--machine",
+            "--no-pub",
+            ".",
+        ),
+        timeout_seconds=config.timeout_seconds,
+        output_cap_bytes=config.max_output_bytes,
+        minimum_tier="T2",
+        needs_writable_workspace=True,
+        env_allowlist=GITLEAKS_ENV_ALLOWLIST,
+    )
 
 
 @dataclass(frozen=True)
@@ -670,13 +699,19 @@ class PytestVerifier:
         config: PytestConfig,
         runner_kind: str = "pytest",
     ) -> None:
-        if runner_kind not in {"pytest", "node-test", "java-test"}:
+        if runner_kind not in {"pytest", "node-test", "java-test", "flutter-test"}:
             raise VerificationError("invalid_config")
         self._runner_factory = runner_factory
         self._policy = policy
         self._store = store
         self._config = config
         self._runner_kind = runner_kind
+        self._profile_id = {
+            "pytest": PYTEST_PROFILE_ID,
+            "node-test": NODE_TEST_PROFILE_ID,
+            "java-test": JAVA_TEST_PROFILE_ID,
+            "flutter-test": FLUTTER_TEST_PROFILE_ID,
+        }[runner_kind]
 
     def run(
         self,
@@ -719,11 +754,7 @@ class PytestVerifier:
                 project_id=project_id,
                 scanner_id=self._runner_kind,
                 scanner_sha256=digest or self._config.approved_sha256,
-                profile_id={
-                    "pytest": PYTEST_PROFILE_ID,
-                    "node-test": NODE_TEST_PROFILE_ID,
-                    "java-test": JAVA_TEST_PROFILE_ID,
-                }[self._runner_kind],
+                profile_id=self._profile_id,
                 principal=principal,
                 policy_decision_id=decision.decision_id,
                 policy_version=decision.policy_version,
@@ -752,9 +783,12 @@ class PytestVerifier:
 
         report_dir = Path(tempfile.mkdtemp(prefix="eis-pytest-"))
         java_reports = self._runner_kind == "java-test"
-        report_path = report_dir if java_reports else report_dir / "report.xml"
+        flutter_machine = self._runner_kind == "flutter-test"
+        report_path = report_dir if (java_reports or flutter_machine) else report_dir / "report.xml"
         aggregate_sha256: str | None = None
         aggregate_bytes: int | None = None
+        flutter_runner_failed = False
+        flutter_done_success: bool | None = None
         changed = False
         raw = b""
         report_error: str | None = None
@@ -769,12 +803,22 @@ class PytestVerifier:
                 # documented in ADR-093.
                 scanner.assert_unchanged()
                 active = self._runner_factory(self._config.executable, report_path)
-                result = active.run_profile(project_id, PYTEST_PROFILE_ID, principal=principal)
+                result = active.run_profile(project_id, self._profile_id, principal=principal)
                 try:
                     scanner.assert_unchanged()
                 except VerificationError:
                     changed = True
-            if java_reports:
+            if flutter_machine:
+                raw = result.stdout
+                try:
+                    flutter_run = normalize_flutter_machine(raw)
+                except VerificationError as exc:
+                    report_error = exc.code
+                else:
+                    tests = flutter_run.tests
+                    flutter_runner_failed = flutter_run.runner_failed
+                    flutter_done_success = flutter_run.done_success
+            elif java_reports:
                 try:
                     aggregated = aggregate_junit_reports(report_dir)
                 except VerificationError as exc:
@@ -821,6 +865,21 @@ class PytestVerifier:
             status, reason = "unavailable", "isolation_unavailable"
         elif report_error is not None:
             status, reason = "failed", report_error
+        elif self._runner_kind == "flutter-test":
+            if (flutter_done_success is True and exit_code != 0) or (
+                flutter_done_success is False and exit_code == 0
+            ):
+                status, reason = "failed", "inconsistent_exit"
+            elif tests is None or tests.total == 0:
+                status, reason = "failed", "no_tests"
+            elif tests.failed or tests.errors or flutter_runner_failed:
+                status, reason = "failed", "tests_failed"
+            elif tests.total == tests.skipped:
+                status, reason = "failed", "all_tests_skipped"
+            elif exit_code != 0:
+                status, reason = "failed", "runner_failed"
+            else:
+                status, reason = "completed", "tests_passed"
         elif self._runner_kind in {"node-test", "java-test"}:
             if tests is None or tests.total == 0:
                 status, reason = "failed", "no_tests"
@@ -852,11 +911,12 @@ class PytestVerifier:
             status, reason = "completed", "tests_passed"
         if cleanup_error is not None and status == "completed":
             status, reason = "failed", "cleanup_failed"
-        limitations = ["pytest_no_coverage_data"]
+        prefix = "flutter" if self._runner_kind == "flutter-test" else "pytest"
+        limitations = [f"{prefix}_no_coverage_data"]
         if tests is not None and tests.skipped:
-            limitations.append("pytest_skipped_tests")
+            limitations.append(f"{prefix}_skipped_tests")
         if result.truncated:
-            limitations.append("pytest_output_truncated")
+            limitations.append(f"{prefix}_output_truncated")
         return self._store.record_terminal(
             VerificationOutcome(
                 run_id=run_id,

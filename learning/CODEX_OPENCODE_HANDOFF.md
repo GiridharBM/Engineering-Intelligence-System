@@ -2083,3 +2083,26 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** Flutter and container runners, readiness/security reports, accepted-risk workflow and export preview, then the M7 acceptance audit. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
+
+
+---
+
+## 2026-12-24 - OpenCode (M7 eighth slice: bounded Flutter machine-JSON verification)
+
+**Status:** implementation complete and locally verified; hosted result appended after push
+
+**Plan and public behavior:** read AGENTS.md (repo-root file remains absent; global/session instructions used), the roadmap, ADRs 089-095, the verification framework, the pytest/Node/Java verifiers, `ExecutionGateway`, T2 isolation and the ledger. Chose Flutter's `--machine` JSON reporter (protocol 0.1.1/0.1.2) with fixed offline `--suppress-analytics test --machine --no-pub .` argv, and mandatory T2 isolation with a disposable writable workspace because `flutter test` writes `.dart_tool`/build caches. Also fixed `PytestVerifier` to pass the matching `profile_id` for every runner kind (a latent mismatch for Node/Java/Flutter gateway execution).
+
+**Implemented:** migration `0038_flutter_test_runner` admits `flutter-test` while preserving all historical migrations, records, constraints, indexes, triggers and audit; storage validation and wheel checks updated. `normalize_flutter_machine()` strictly validates bounded machine streams (single leading `start` with supported protocol version, `testStart` before `testDone`, unique test IDs and single completion, typed `hidden`/`skipped`/`result`, bounded times, error events including post-completion errors, bracketed observatory notifications as non-evidence, terminal boolean `done.success`, byte/event caps) and discards names, output, errors, stack traces and paths. `flutter_test_profile()` uses the approved absolute executable identity-checked before/after, `minimum_tier="T2"` and `needs_writable_workspace=True`, minimal env and fixed offline argv; execution goes through `ExecutionGateway` (registered roots, policy, integrity, `--network=none`, seccomp) and fails closed with `unavailable/isolation_unavailable` when T2 is absent. The shared verifier rejects `done.success`/exit-code disagreement, empty, skipped-only, malformed, truncated, oversized and inconsistent evidence, persists counts/duration/stdout hash and Flutter-specific limitations atomically with content-free audit, and preserves explicit `verification_unverified` recovery without rerunning. CLI adds `eis verify <project_id> --scanner flutter` with `EIS_FLUTTER_PATH`/`EIS_FLUTTER_SHA256` and metadata-only output.
+
+**Tests and docs:** new `tests/test_flutter_verification.py` (7 tests) covers protocol semantics and privacy, evidence mapping, fixed offline T2 profile, executable identity/timeout/truncation/overflow/cleanup/policy/isolation failures, audit rollback and restart recovery without duplicate execution, CLI configuration, and migration `0037`->`0038` record preservation. Added ADR-096 and updated the roadmap, schema, execution permissions, security architecture, threat model, API specification, README, CHANGELOG and learning guide 07.
+
+**Real Flutter check:** local Flutter 3.47.7 (Dart 3.13.5) ran the exact fixed offline argv in a disposable probe project with pre-resolved dependencies: the passing suite emitted protocol `0.1.1`, a hidden loading test and one visible pass; the mixed suite emitted one pass, one `error` event/failure, one skip and `done.success=false`; `normalize_flutter_machine()` normalized both exactly. Automated tests use fake-runner protocol streams because T2 is unavailable on this Windows host, so the gateway execution path remains unverified locally.
+
+**Verify (local):** full `pytest -q` -> **818 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); Flutter plus prior runner/verification focused selection -> **54 passed**; `ruff check .` -> All checks passed; `ruff format --check .` -> 224 files already formatted; `mypy src` -> 131 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; pip-audit clean; wheel verification passed; Markdown links and ADR-096 checked.
+
+**Honest evidence limit:** `EIS_FLUTTER_SHA256` pins only the executable file; the Dart VM, `flutter_tools.snapshot`, pub cache, `pubspec.lock` and package dependencies are trusted operator state. `--no-pub` requires pre-resolved offline dependencies in the T2 image; an incompatible SDK or missing cache fails as unavailable/invalid evidence and can never pass. T2 is unavailable on this host, so no real gateway-isolated Flutter run was possible here.
+
+**Remaining M7:** container verification, readiness/security reports, accepted-risk workflow, export preview, then the M7 acceptance audit. **M7 remains in progress.**
+
+**Hosted result (appended after push).**

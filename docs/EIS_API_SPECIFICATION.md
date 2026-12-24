@@ -312,6 +312,7 @@ All routes require the local bearer token. Projects resolve only by registered I
 | `eis approvals` | `GET /approvals?status=pending` |
 | `eis approve <id>` | `POST /approvals/{id}/decision` |
 | `eis verify <project> --profile pytest` | `POST /verifications` |
+| `eis verify <project> --scanner flutter` | `POST /verifications` (semantic equivalence; metadata-only output) |
 | `eis findings <project>` | `GET /findings` |
 | `eis knowledge search "..."` | `GET /knowledge/search` |
 | `eis skill install <path>` | `POST /skills/install` |
