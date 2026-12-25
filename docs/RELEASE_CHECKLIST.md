@@ -1,5 +1,8 @@
 # M11 Release Checklist
 
+Operator procedure: [OWNER_RELEASE_RUNBOOK.md](OWNER_RELEASE_RUNBOOK.md); local offline
+evidence: [RELEASE_DRY_RUN.md](RELEASE_DRY_RUN.md).
+
 Operator-owned (must be evidenced before tagging a public release):
 - [ ] Branch protection enabled on `main` with required status checks.
 - [ ] External S3 Object Lock retention verified with a real bucket/receipt.

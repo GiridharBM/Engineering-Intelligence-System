@@ -7,7 +7,9 @@ Scope: every acceptance requirement in [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLE
 [M7](M7_ACCEPTANCE_MATRIX.md), [M8](M8_ACCEPTANCE_MATRIX.md),
 [M9](M9_ACCEPTANCE_MATRIX.md), [M10](M10_ACCEPTANCE_MATRIX.md),
 [M11](M11_ACCEPTANCE_MATRIX.md), [M12](M12_ACCEPTANCE_MATRIX.md)), and the append-only
-[handoff](../learning/CODEX_OPENCODE_HANDOFF.md).
+[handoff](../learning/CODEX_OPENCODE_HANDOFF.md),
+[OWNER_RELEASE_RUNBOOK.md](OWNER_RELEASE_RUNBOOK.md) and
+[RELEASE_DRY_RUN.md](RELEASE_DRY_RUN.md).
 
 **Overall status:** ALL locally implementable software-owned requirements are implemented
 and evidenced. **Full project completion is NOT declared** while owner/operator actions,
@@ -50,6 +52,11 @@ integration manifest tests); Ruff (248 files), mypy (141 files, 0 issues),
 ---
 
 ## 2. Owner / operator actions (explicitly UNVERIFIED)
+
+Actionable commands, prerequisites, expected results and evidence to retain for every
+item in ?2??4 are in [OWNER_RELEASE_RUNBOOK.md](OWNER_RELEASE_RUNBOOK.md); local
+offline dry-run evidence is in [RELEASE_DRY_RUN.md](RELEASE_DRY_RUN.md). Minimum action
+sets for a private usable release (?7A) and a public beta (?7B) are defined there.
 
 | Requirement | Classification | Current evidence | Remaining action | Responsible person | Expected completion evidence |
 |---|---|---|---|---|---|

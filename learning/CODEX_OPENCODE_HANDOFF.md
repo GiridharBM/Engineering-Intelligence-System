@@ -2291,3 +2291,16 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Unverified external items:** S3 Object Lock retention, GitHub branch protection, approved real tool/T2 host identities, T2 E4 evaluation, evolution A5 and automation A3 wiring, tagged/signed beta release, three-OS clean installs, trademark/disclosure, manual accessibility review, packaged IDE extension, M12 real study and independent replication. No releases published, cloud resources provisioned, money spent, protections changed or live providers called. **Hosted result for this final head appended after push.**
 **Hosted CI (run 51726884230, head 5c56802):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+
+
+---
+
+## 2026-12-25 - OpenCode (owner-operated release validation runbook)
+
+**Status:** runbook and safe dry-run evidence prepared; all external release requirements remain explicitly UNVERIFIED pending owner action.
+
+**Implemented:** `docs/OWNER_RELEASE_RUNBOOK.md` separates local verification, safe offline dry-run checks, GitHub admin actions, AWS/S3 Object Lock actions, real-tool/T2 validation, independent research and minimum action sets for a private usable release (?7A) and public beta (?7B), with exact commands, prerequisites, expected results, evidence to retain and open owner decisions. `docs/RELEASE_DRY_RUN.md` records locally observed offline results (`release_check=pass`, `privacy: ok`, SBOM/wheel verified, `eis doctor` Windows T1 warning, deterministic benchmark reproduction, synthetic sample profile/scan, fail-closed `scanner_unavailable`, readiness report disclosing all untested areas, isolated wheel `eis 0.1.0a0`). Linked from `docs/PROJECT_COMPLETION_CHECKLIST.md` and `docs/RELEASE_CHECKLIST.md`; 2 regression tests in `tests/test_owner_runbook.py`.
+
+**Verify (local):** full `pytest -q` -> **854 passed, 12 skipped, 1 warning**; runbook + readiness + CI workflow focused selection -> **11 passed**; `ruff check .`, `ruff format --check .` (250 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown links clean.
+
+**No external actions taken:** no cloud resources, GitHub settings, releases, credentials or live providers touched. **Hosted result for this head appended after push.**
