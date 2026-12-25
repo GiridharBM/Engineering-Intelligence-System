@@ -22,6 +22,7 @@ All notable changes to EIS are documented here. Format follows [Keep a Changelog
 
 ### Added
 
+- **M10 final closeout - CLI shell completion and integration manifest:** added `eis completion bash|zsh|fish|powershell` and metadata-only `eis integration-manifest` with 2 tests in `tests/test_completion_integration.py`; updated `docs/M10_ACCEPTANCE_MATRIX.md` and `docs/EIS_INTEGRATION_GUIDE.md`.
 - **M12 first slice - reproducible synthetic benchmark harness:** added digest-pinned `benchmarks/` fixtures, deterministic A/B/C baselines with Wilson intervals, `eis benchmark run|report`, pre-registration and threats-to-validity docs (ADR-106). Real empirical study and independent replication remain owner-owned.
 - **M11 first slice - public-release readiness:** added OS install/contributor/security/release docs, CODEOWNERS, issue/PR templates, synthetic Python/Node samples, deterministic offline SBOM (`scripts/generate_sbom.py`), digest-pinning Dockerfile and `eis release-check --strict` (ADR-105). Branch protection, tagged/signed release and three-OS clean installs remain operator-owned.
 - **M10 second slice - React/Vite static dashboard:** added pinned `web/` toolchain, nine accessible views, memory-only token, fetch-based SSE reconnect, strict CSP static serving from packaged `eis/_resources/dashboard`, 3 component/axe tests, 1 Playwright E2E/axe test, pinned frontend CI job and integration guide (ADR-104).

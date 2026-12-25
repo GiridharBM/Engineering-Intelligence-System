@@ -429,6 +429,57 @@ def _automation_executor(job: AutomationJob, run: AutomationRun) -> AutomationOu
     )
 
 
+@app.command("completion")
+def completion(
+    shell: str = typer.Argument(...),
+) -> None:
+    """Print a deterministic shell completion script for bash, zsh, fish or powershell."""
+    from typer._click.shell_completion import get_completion_class
+    from typer.main import get_command
+
+    if shell not in {"bash", "zsh", "fish", "powershell"}:
+        typer.echo("completion_error: unsupported_shell", err=True)
+        raise typer.Exit(1)
+    cls = get_completion_class(shell)
+    if cls is None:
+        typer.echo("completion_error: unsupported_shell", err=True)
+        raise typer.Exit(1)
+    typer.echo(
+        cls(
+            cli=get_command(app),
+            ctx_args={},
+            prog_name="eis",
+            complete_var="_EIS_COMPLETE",
+        ).source()
+    )
+
+
+@app.command("integration-manifest")
+def integration_manifest() -> None:
+    """Print a metadata-only loopback API manifest for IDE/OpenCode integrations."""
+    from eis.api import create_app
+
+    spec = create_app().openapi()
+    paths = sorted(str(path) for path in spec.get("paths", {}))
+    typer.echo(
+        json.dumps(
+            {
+                "name": "eis-loopback-integration",
+                "version": __version__,
+                "base_url": "http://127.0.0.1:8765",
+                "auth": {"type": "bearer", "header": "Authorization", "token_cli": "eis api-token"},
+                "cors": "disabled",
+                "trusted_hosts": ["127.0.0.1", "localhost", "[::1]"],
+                "openapi_path": "/api/v1/openapi.json",
+                "paths": paths,
+                "dashboard_path": "/dashboard",
+                "cli_only": ["project.register", "knowledge.read", "verify.trigger"],
+            },
+            sort_keys=True,
+        )
+    )
+
+
 @app.command("benchmark")
 def benchmark(
     action: str = typer.Argument(...),

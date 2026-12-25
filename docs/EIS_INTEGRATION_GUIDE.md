@@ -71,6 +71,17 @@ in the API and are never auto-approved by the UI.
   real `eis serve` subprocess with `EIS_DISABLE_DOTENV=1`)
 - Hosted `frontend` CI job uses pinned actions and Node 24.
 
+## 4.1 CLI completion and IDE manifest
+
+```bash
+eis completion bash   # or zsh, fish, powershell
+eis integration-manifest
+```
+
+`eis integration-manifest` prints a deterministic metadata-only manifest (loopback base,
+bearer auth scheme, OpenAPI path list, trusted hosts, dashboard path and CLI-only
+boundaries) for IDE/OpenCode integration setup without contacting a server.
+
 ## 5. Limitations
 
 CLI shell completion and a publishable IDE extension package are not included in
