@@ -2304,3 +2304,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **854 passed, 12 skipped, 1 warning**; runbook + readiness + CI workflow focused selection -> **11 passed**; `ruff check .`, `ruff format --check .` (250 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown links clean.
 
 **No external actions taken:** no cloud resources, GitHub settings, releases, credentials or live providers touched. **Hosted result for this head appended after push.**
+**Hosted CI (run 51731326397, head a408c3a):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).
