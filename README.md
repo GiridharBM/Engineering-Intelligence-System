@@ -6,6 +6,14 @@ EIS is a local-first, privacy-preserving, open-source engineering agent. It help
 
 > Become more capable through verified experience, not more powerful through unrestricted permissions.
 
+## How it works
+
+[![EIS architecture: agents propose, the policy engine and a person decide, then the action runs](docs/media/architecture.png)](https://portfolio-nine-sepia-69.vercel.app/work/engineering-intelligence-system)
+
+Agents propose an action, the policy engine and a person decide whether it is allowed, and only then does it run. Policy decisions are recorded in a tamper-evident audit chain.
+
+[Read the case study](https://portfolio-nine-sepia-69.vercel.app/work/engineering-intelligence-system)
+
 ## What EIS is
 
 - A hybrid multi-agent system: one primary agent plus six specialist roles (Debugging, Security, Testing, Architecture, Release, Knowledge).
