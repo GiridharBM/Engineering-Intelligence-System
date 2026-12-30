@@ -14,7 +14,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 
 ## 1. Method and evidence
 
-M9 software acceptance passed at `ce91fa0` ([M9_ACCEPTANCE_MATRIX.md](M9_ACCEPTANCE_MATRIX.md)).
+M9 software acceptance passed at `1ac2f27` ([M9_ACCEPTANCE_MATRIX.md](M9_ACCEPTANCE_MATRIX.md)).
 M10 API parity lives in `src/eis/api_dashboard.py` / `src/eis/core/dashboard.py`
 (`tests/test_api_dashboard.py`, 2 tests); the pinned React/Vite dashboard lives in
 `web/` with packaged assets in `src/eis/_resources/dashboard` (3 Vitest component/axe
@@ -63,11 +63,11 @@ link checks, `npm ci --prefix web`, `npm --prefix web run build`, `npm --prefix 
 
 ## 4. Hosted CI record
 
-- `ce1c534` (M10 implementation), run `51647154044`: genuine `frontend` job failure at
+- `5b4acbb` (M10 implementation), run `51647154044`: genuine `frontend` job failure at
   Playwright browser install (`ubuntu-latest` is Ubuntu 26.04, unsupported by
   Playwright 1.55); `test (macos-latest, 3.11)` zero-step capacity cancellation
-  (deferred). Fixed by pinning `frontend` to `ubuntu-24.04` in `41fbdeb`.
-- `41fbdeb` (`frontend` runner pinned to `ubuntu-24.04`), run `51649842509`: all jobs succeeded including `frontend` (build, 3 component/axe tests, Playwright E2E/axe); `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage and workflow preserved).
+  (deferred). Fixed by pinning `frontend` to `ubuntu-24.04` in `1e4eec7`.
+- `1e4eec7` (`frontend` runner pinned to `ubuntu-24.04`), run `51649842509`: all jobs succeeded including `frontend` (build, 3 component/axe tests, Playwright E2E/axe); `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage and workflow preserved).
 
 ---
 

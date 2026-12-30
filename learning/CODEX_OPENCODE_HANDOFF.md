@@ -1,5 +1,7 @@
 # Codex ↔ OpenCode Handoff
 
+> **Commit IDs:** the IDs in these documents were updated on 30 December 2026, after the commit history was rewritten to change author details. File contents did not change. GitHub Actions runs from before that date still show the earlier IDs.
+
 **Status:** Temporary coordination file. Not a specification and not a source of truth.
 **Created:** 2026-11-20
 **Lifecycle:** The project owner deletes this file when the EIS project is finished. Do not delete it now. Do not rename it without owner approval.
@@ -882,7 +884,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Status:** blocked
 
-**Notes:** Pushed `main` to `https://github.com/GiridharBM/Engineering-Intelligence-System`. Commit `2ba8404` CI run `45956728610` completed **failure**. `lint`, `package`, `privacy`, 8/8 test jobs passed; `typecheck` failed on `uv run --locked mypy src` (not reproducible locally on Windows; local `uv run --locked mypy src` → `Success: no issues found in 58 source files`); `security` failed on `gitleaks/gitleaks-action` `Leaks detected`. Full job logs require admin; `gh` CLI absent. Branch-protection endpoint returned **401** without auth; branch protection cannot be verified/configured here. No `.env`, provider call, or secret disclosure.
+**Notes:** Pushed `main` to `https://github.com/GiridharBM/Engineering-Intelligence-System`. Commit `400878d` CI run `45956728610` completed **failure**. `lint`, `package`, `privacy`, 8/8 test jobs passed; `typecheck` failed on `uv run --locked mypy src` (not reproducible locally on Windows; local `uv run --locked mypy src` → `Success: no issues found in 58 source files`); `security` failed on `gitleaks/gitleaks-action` `Leaks detected`. Full job logs require admin; `gh` CLI absent. Branch-protection endpoint returned **401** without auth; branch protection cannot be verified/configured here. No `.env`, provider call, or secret disclosure.
 
 ---
 
@@ -895,7 +897,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Priority 1 — CI blockers:**
 - **Gitleaks.** Old `security` job failed on `gitleaks/gitleaks-action@dcedce43...` with `Leaks detected`. Hosted full job logs endpoint returned **403 `Must have admin rights to Repository`**; `gh` CLI is **not installed**; no `gitleaks` binary; no `.gitleaks.toml`. Exact old finding could **not** be retrieved and is **not claimed**. No real credential was printed or added; no broad allowlist/suppression; `.env` not tracked/read; local `eis privacy-check` → `privacy: ok`; `git ls-files` shows no `.env`. On retry run `45958458885`, `gitleaks-action` succeeded and `security` (`pip-audit`) succeeded. No history rewrite/revocation performed; if a real credential were identified it must be revoked/rotated.
 - **Ubuntu 3.12 typecheck.** Old `uv run --locked mypy src` failed; not reproducible on Windows. Root cause fixed: direct `subprocess.CREATE_NEW_PROCESS_GROUP` → `getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)`; direct `signal.CTRL_BREAK_EVENT` → `getattr(signal, "CTRL_BREAK_EVENT", None)` + fallback `terminate`. Windows behavior preserved; no Mypy strictness reduced. On retry run `45958458885`, **`typecheck` succeeded**. `lint`, `package`, `privacy`, `security` succeeded; test matrix was in progress at check time.
-- **Commits:** `935f6d4 Fix portable process-group typing and correct status docs` on `main`, pushed `origin/main`.
+- **Commits:** `4d04f6f Fix portable process-group typing and correct status docs` on `main`, pushed `origin/main`.
 
 **Priority 2 — stale ADR-047 status corrected:** removed claims that task cancellation / human-review continuation / cancellation routes are pending in `README.md`, `docs/EIS_IMPLEMENTATION_ROADMAP.md`, `docs/EIS_API_SPECIFICATION.md`, `learning/README.md`, `learning/08-agent-runtime-and-skills.md`; corrected `M0.2` `origin`/`main` and CI status; `CHANGELOG` `Fixed`. Old append-only handoff entries are not rewritten; this entry supersedes. Kept delegation, broader approvals, broader blocked-plan recovery, external audit anchoring, real Linux T2, M1, M0.2 pending. Did not implement external audit anchoring/delegation; no broad feature without tests/recovery. (Prior entries still mention historical blockers; ignore in favor of latest.)
 
@@ -911,7 +913,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Context:** Read latest handoff, M0.2/M1 roadmap, ADR-036/041–047, audit-chain implementation, threat model, schema and audit tests. Queried GitHub Actions for latest pushed commit. No `.env`, live model calls, credentials, or secret output.
 
-**CI:** Latest pushed commit `df5847e` complete workflow run `45958723773` reached **`conclusion=success`** (full workflow, not just jobs). Branch protection endpoint still returns 401 without admin; protection remains unverified/needs GitHub settings.
+**CI:** Latest pushed commit `21b06e0` complete workflow run `45958723773` reached **`conclusion=success`** (full workflow, not just jobs). Branch protection endpoint still returns 401 without admin; protection remains unverified/needs GitHub settings.
 
 **Implemented — external audit anchoring interface (ADR-048):**
 - `src/eis/core/audit_anchor.py`: content-free `AuditAnchor`, `AnchorReceipt`, `AuditAnchorSink`, `AuditAnchorService`, and `AnchorEventStore`. `eis-audit-anchor-v1` binds `up_to_seq`, `head_hash`, `created_at_ms`, algorithm into `anchor_id`/`anchor_hash`; `receipt_hash` binds anchor to the external acknowledgement. No secret, credential, project content or payload text in anchors/receipts.
@@ -927,7 +929,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Risks / remaining:** no configured/real independently controlled external anchor backend; no external retention evidence; branch protection unverified; no real Linux T2 container evidence; delegation and broader recovery not implemented; M0.2 not complete without verified branch protection despite green CI; M1 not complete without all acceptance criteria.
 
-**Follow-up CI result:** full workflow run `45962384940` for commit `7608b1a` reached **`conclusion=success`** (`status=completed`), not merely individual jobs passing.
+**Follow-up CI result:** full workflow run `45962384940` for commit `6d913c1` reached **`conclusion=success`** (`status=completed`), not merely individual jobs passing.
 
 ---
 
@@ -987,7 +989,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Risks / remaining:** real external audit-anchor retention and GitHub branch protection remain open; delegation belongs to M5; broader integration/security acceptance remains. M0.2/M1 not complete.
 
-**Hosted result (appended after push):** runs `45980458006` and `45981628387` failed during iteration; self-diagnosing `::error::` annotations isolated three causes — a relative seccomp path (now resolved absolute), a mutable-image tag raising `SandboxError` instead of yielding insufficient capabilities (now caught as fail-closed), and a 0700 temp fixture whose mode `copytree` preserved on the mounted copy, making it unreadable to container uid 10001 (harness fixture now chmod 0777). Final run `45983527849` for commit `a31787d` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)` with zero failure annotations. The digest-pinned image pull was the only network use; container executions used the backend's fixed `--network=none`, read-only, non-root, dropped-capability, seccomp and cgroup-limited flags, with output/timeout caps, disposable copy, cleanup and fail-closed checks all passing on a real Ubuntu runner. Still point-in-time runner evidence, not protection against a compromised runner, daemon or kernel.
+**Hosted result (appended after push):** runs `45980458006` and `45981628387` failed during iteration; self-diagnosing `::error::` annotations isolated three causes — a relative seccomp path (now resolved absolute), a mutable-image tag raising `SandboxError` instead of yielding insufficient capabilities (now caught as fail-closed), and a 0700 temp fixture whose mode `copytree` preserved on the mounted copy, making it unreadable to container uid 10001 (harness fixture now chmod 0777). Final run `45983527849` for commit `9196bf3` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)` with zero failure annotations. The digest-pinned image pull was the only network use; container executions used the backend's fixed `--network=none`, read-only, non-root, dropped-capability, seccomp and cgroup-limited flags, with output/timeout caps, disposable copy, cleanup and fail-closed checks all passing on a real Ubuntu runner. Still point-in-time runner evidence, not protection against a compromised runner, daemon or kernel.
 
 ---
 
@@ -1007,7 +1009,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Risks / remaining:** this is mocked-adapter evidence, not real independent-retention evidence. A real deployment still needs an operator to provision an Object Lock bucket, choose COMPLIANCE or GOVERNANCE and an explicit duration, grant only the documented permissions (not `s3:BypassGovernanceRetention`), run `eis anchor status`, and create/independently verify a real anchor. GOVERNANCE is bypassable; COMPLIANCE is irreversible until expiry and is lost if the AWS account or KMS keys are lost. GitHub branch protection still needs admin; delegation belongs to M5; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `45989389245` for commit `ada41ae` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, AWS credential, live AWS call or bucket was added to CI; the anchor adapter tests remain mocked-only.
+**Hosted result (appended after push):** run `45989389245` for commit `8a8797e` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, AWS credential, live AWS call or bucket was added to CI; the anchor adapter tests remain mocked-only.
 
 ---
 
@@ -1025,7 +1027,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Risks / remaining:** this is mocked CLI evidence, not real independent-retention evidence. A real deployment still needs an operator-provisioned Object Lock bucket, an explicit COMPLIANCE/GOVERNANCE choice and duration, the documented IAM permissions without `s3:BypassGovernanceRetention`, and a real `eis anchor create` + `eis anchor verify` run with independently retained evidence. Branch protection still needs GitHub admin; delegation belongs to M5; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `45992301520` for commit `ad24893` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, credential, live AWS call or bucket was added to CI; the anchor CLI tests remain fake-sink only.
+**Hosted result (appended after push):** run `45992301520` for commit `023cec3` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, credential, live AWS call or bucket was added to CI; the anchor CLI tests remain fake-sink only.
 
 ---
 
@@ -1043,7 +1045,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Risks / remaining:** fake-sink evidence only; no real external-retention evidence. Operator-provisioned Object Lock bucket, explicit COMPLIANCE/GOVERNANCE mode and duration, least-privilege IAM without `s3:BypassGovernanceRetention`, a real `eis anchor create`/`verify` run, and independently retained evidence remain external requirements. Branch protection still needs GitHub admin; delegation belongs to M5; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `45994471245` for commit `5a6a6fa` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, credential, live AWS call or bucket was added; the anchor tests remain fake-sink only.
+**Hosted result (appended after push):** run `45994471245` for commit `1c06467` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No AWS job, credential, live AWS call or bucket was added; the anchor tests remain fake-sink only.
 
 ---
 
@@ -1061,7 +1063,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Limits / risks:** the rules are narrow and deterministic. Novel, encoded, split, truncated or otherwise unusual secrets can still pass, and credential-shaped ordinary text can be over-redacted. C3 classification, consent and the decision to trust a provider remain the primary controls; this is not complete DLP. No live provider or AWS evidence was produced. Operator-provisioned S3 Object Lock bucket/retention, real retention evidence and GitHub branch protection remain external requirements; delegation remains M5; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `45998372541` for commit `f8f2edd` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No provider or AWS secret, live provider/AWS call or cloud resource was added; redaction tests remain synthetic/source-level only.
+**Hosted result (appended after push):** run `45998372541` for commit `e0d65b8` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No provider or AWS secret, live provider/AWS call or cloud resource was added; redaction tests remain synthetic/source-level only.
 
 ---
 
@@ -1077,7 +1079,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Limits / risks:** pattern rules remain best-effort, not complete DLP; unterminated PEM handling necessarily redacts everything after the marker, including any ordinary prose that follows it. No live provider/AWS evidence was produced. Real S3 Object Lock retention evidence, GitHub branch protection and delegation (M5) remain external requirements; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `46003114570` for commit `7df8a35` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No real key, `.env`, provider/AWS call or cloud resource was used; tests remain synthetic/source-level only.
+**Hosted result (appended after push):** run `46003114570` for commit `4ffe207` reached `status=completed`, **`conclusion=success`**: all 12 jobs passed, including `T2 Linux container (real backend)`. No real key, `.env`, provider/AWS call or cloud resource was used; tests remain synthetic/source-level only.
 
 ---
 
@@ -1095,7 +1097,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Limits / risks:** the smoke verifies `/health` and one authenticated read-only route, not every API route; SSE and the wider API remain planned. No live provider/AWS evidence was produced. Real S3 Object Lock retention evidence, GitHub branch protection and delegation (M5) remain operator/admin requirements; M0.2/M1 remain incomplete.
 
-**Hosted result (appended after push):** run `46006698364` for commit `3f6c7a4` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including the new `Serve loopback smoke (real process)` job. That job launched the real `eis serve` subprocess on `127.0.0.1`, verified public `/health`, 401 without a token, 200 on the authenticated sessions route, non-loopback rejection and child cleanup. No token was printed and no provider/AWS call was made.
+**Hosted result (appended after push):** run `46006698364` for commit `11f342a` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including the new `Serve loopback smoke (real process)` job. That job launched the real `eis serve` subprocess on `127.0.0.1`, verified public `/health`, 401 without a token, 200 on the authenticated sessions route, non-loopback rejection and child cleanup. No token was printed and no provider/AWS call was made.
 
 ---
 
@@ -1115,7 +1117,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Operator/admin requirements:** the operator must provision/designate an S3 general purpose bucket with Versioning + Object Lock, choose COMPLIANCE or GOVERNANCE and an explicit duration, grant the documented least-privilege IAM actions without `s3:BypassGovernanceRetention`, run `eis anchor status/create/verify`, and independently retain evidence. A GitHub admin must configure and verify branch protection. T2 evidence is hosted point-in-time runner evidence, not protection against a compromised runner/kernel.
 
-**Hosted result (appended after push):** run `46011760687` for commit `4aeb585` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No real credential, provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `46011760687` for commit `b04c7c3` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No real credential, provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1135,7 +1137,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** read-only Git adapter; language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M0.2 branch protection and real S3 Object Lock retention remain operator/admin requirements. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** run `46015815846` for commit `188085d` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrix ran the case-collision test; Windows skipped it as designed; the gated 50k benchmark remained skipped in routine CI. No real credential, provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `46015815846` for commit `b0de4d2` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrix ran the case-collision test; Windows skipped it as designed; the gated 50k benchmark remained skipped in routine CI. No real credential, provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1155,9 +1157,9 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** read-only Git adapter; language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `36d486f`):** run `49262125977` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity: “The job was not acquired by Runner of type hosted even after multiple attempts” with a macOS arm64 capacity notice. All other **12/13** jobs passed, including serve-smoke, T2 Linux, Ubuntu, Windows and macOS 3.12 tests; no test failed and no failed step exists. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `638a330`):** run `49262125977` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity: “The job was not acquired by Runner of type hosted even after multiple attempts” with a macOS arm64 capacity notice. All other **12/13** jobs passed, including serve-smoke, T2 Linux, Ubuntu, Windows and macOS 3.12 tests; no test failed and no failed step exists. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `26d0778`):** run `49265704057` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, and the Ubuntu/macOS test matrix ran the new directory/file collision tests (Windows skipped the case-sensitive ones as designed). No credential, live provider/AWS call or cloud resource was used.
+**Hosted result (handoff commit `e9d6bae`):** run `49265704057` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, and the Ubuntu/macOS test matrix ran the new directory/file collision tests (Windows skipped the case-sensitive ones as designed). No credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1177,7 +1179,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** language/framework/build detection; manifest and lockfile parsers; persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** run `49274648212` for commit `cdf0d9a` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)`, `T2 Linux container (real backend)` and `security`. The Ubuntu/macOS matrices ran the real Git-repository and case-sensitive filesystem tests; Windows skipped the case-sensitive ones as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `49274648212` for commit `712f532` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)`, `T2 Linux container (real backend)` and `security`. The Ubuntu/macOS matrices ran the real Git-repository and case-sensitive filesystem tests; Windows skipped the case-sensitive ones as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1197,7 +1199,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** manifest/lockfile content parsers (as a separately bounded slice if pursued), persisted labels/exclusions/scan timestamps, snapshot/profile provenance and stale-on-removal semantics, incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** run `49278621596` for commit `e400ff4` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive detector test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `49278621596` for commit `0d8df2b` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive detector test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1217,7 +1219,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** persisted labels/exclusions/scan timestamps; snapshot/profile provenance and stale-on-removal semantics; incremental rescan; project API; hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** run `49285233860` for commit `e7f0b6c` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive manifest test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `49285233860` for commit `8af8c66` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive manifest test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1239,9 +1241,9 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** derived profile provenance/staleness beyond scan summaries, snapshot retention/purge policy, incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `45ec709`):** run `49296498517` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with no failed steps. All other **12/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `08cf800`):** run `49296498517` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with no failed steps. All other **12/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `26dcaa5`):** run `49299765847` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
+**Hosted result (handoff commit `135f439`):** run `49299765847` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1257,7 +1259,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** execution recording and built-in declarative skills; separately gated executable activation/invocation. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `3e391c2`):** run `49778139849` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed. The `T2 Linux container (real backend)` job (`conclusion=success`) ran `Verify real Linux T2 protections` and the new `Verify real Linux T2 skill evaluation` step successfully on a real Ubuntu runner with the digest-pinned Alpine image, proving the hosted real-backend evaluation test passed. No `.env`, credential, live provider/AWS call or cloud resource was used beyond the existing digest-pinned image pull. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `2c49399`):** run `49778139849` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed. The `T2 Linux container (real backend)` job (`conclusion=success`) ran `Verify real Linux T2 protections` and the new `Verify real Linux T2 skill evaluation` step successfully on a real Ubuntu runner with the digest-pinned Alpine image, proving the hosted real-backend evaluation test passed. No `.env`, credential, live provider/AWS call or cloud resource was used beyond the existing digest-pinned image pull. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1273,15 +1275,15 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** T2 evaluation for executable trust, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `89c5ce0`):** run `49589776465` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `1a502bd`):** run `49589776465` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `e259f4c`):** run `49593650205` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `d48f2e3`):** run `49593650205` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `a81005a`):** run `49597516626` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (zero steps run; all other **11/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `267edfa`):** run `49597516626` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (zero steps run; all other **11/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `91b6112`):** run `49601285402` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.12 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `030164b`):** run `49601285402` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.12 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `7285e1d`):** run `49605027635` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). Across the reruns on this code, every job has passed at least once (macOS 3.11 in `49593650205`, macOS 3.12 in `49601285402`, all other jobs in every run), but no single run has yet reached 13/13. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `d56f96b`):** run `49605027635` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). Across the reruns on this code, every job has passed at least once (macOS 3.11 in `49593650205`, macOS 3.12 in `49601285402`, all other jobs in every run), but no single run has yet reached 13/13. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1297,9 +1299,9 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** grants with intersection/revocation semantics, T2 evaluation, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `bed39fe`):** run `49576125964` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `b947a4d`):** run `49576125964` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `bbb8bfd`):** run `49579972385` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `cb06d47`):** run `49579972385` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1315,11 +1317,11 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** activation/version pointers, grants with intersection + revocation, T2 evaluation, execution recording, built-in declarative skills. **M4 is not complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `2a204f1`):** run `49558229874` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `314eace`):** run `49558229874` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `d2e2649`):** run `49561642177` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `40c47d9`):** run `49561642177` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.11 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `a630340`):** run `49565317937` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `6d5f3d2`):** run `49565317937` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (zero steps run; all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1335,11 +1337,11 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** milestone completion declaration + retrospective (owner decision); all seven roadmap slices are implemented. Project-map/ADR/readiness note kinds remain future work. **M3 is not declared complete by this slice.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `f6c0fc6`):** run `49541332004` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0018 and vault safety paths), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `7cd568b`):** run `49541332004` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0018 and vault safety paths), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `b97dba6`):** run `49542359569` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `0dbb280`):** run `49542359569` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `c633ded`):** run `49545349632` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.12 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `abea77c`):** run `49545349632` completed with `conclusion=failure` solely because `test (macos-latest, 3.11)` was cancelled by GitHub runner capacity (zero steps run; macOS 3.12 and all other **12/13** jobs passed). A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1355,7 +1357,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `c659b41`):** run `49535096637` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used (PAM tests use injected fake transports only). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `c1d59a9`):** run `49535096637` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used (PAM tests use injected fake transports only). A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1371,7 +1373,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** PAM adapter, Obsidian projection; evidence-table provenance upgrades and incident stack fields for direct applicability/precondition dimensions. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `b7fbf24`):** run `49529004636` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `0b6ace6`):** run `49529004636` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1387,9 +1389,9 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** reuse assessment, PAM adapter, Obsidian projection; evidence-table provenance for E tiers and incident stack fields for direct applicability. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `f8bd1f0`):** run `49517290708` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `5d081d1`):** run `49517290708` completed with `conclusion=failure` solely because `test (macos-latest, 3.12)` was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `d56f76c`):** run `49520944821` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
+**Hosted result (handoff commit `7262f63`):** run `49520944821` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1405,7 +1407,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** RRF/applicability retrieval + reuse assessment, PAM adapter, Obsidian projection; evidence-table provenance upgrades for E tiers. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `067ef87`):** run `49499953795` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `8334944`):** run `49499953795` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1421,7 +1423,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** ECS scoring, RRF/applicability retrieval + reuse assessment, PAM adapter, Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `03af48f`):** run `49495328972` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0015/FTS5), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `835d215`):** run `49495328972` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed (Ubuntu/Windows/macOS matrices exercised migration 0015/FTS5), including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1437,7 +1439,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M3:** FTS5 index+triggers, ECS scoring, RRF/applicability retrieval, reuse assessment, PAM adapter, Obsidian projection. **M3 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `ca55b9b`):** run `49491237809` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `1652f7d`):** run `49491237809` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1455,7 +1457,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** milestone completion declaration + retrospective (owner decision); all roadmap slices now have implementation evidence. M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `dfc1db1`):** CI run `49487530363` reached `status=completed`, **`conclusion=success`**, 13/13 jobs. Benchmark run `49487574803` (manual `workflow_dispatch` on `dfc1db1`) reached `status=completed`, **`conclusion=success`** (1/1 job). Artifact `nfr01-result` (id `16853029772`, 897 bytes) result JSON: **pass** — cold scan+profile **2.214 s** (scan 2.210 s, profile 0.004 s), warm repeat 2.208 s, fixture creation 0.813 s (excluded/reported), threshold 60.0 s, 50,000 files, truncated=false, manifests 5, issues 0, all checks true; environment Linux x86_64 (kernel 7.0.0-1018-aws), 4 CPUs, Python 3.12.16, GitHub-hosted runner. Local Windows hashes differ (CRLF text writes); determinism is asserted within each run. No `.env`, credential, live provider/AWS call or cloud resource was used (dispatch used the already-configured local git credential helper silently; it was never printed). A fresh complete CI run for this handoff commit is verified separately; the benchmark workflow does not run on push by design.
+**Hosted result (feature commit `e771e86`):** CI run `49487530363` reached `status=completed`, **`conclusion=success`**, 13/13 jobs. Benchmark run `49487574803` (manual `workflow_dispatch` on `e771e86`) reached `status=completed`, **`conclusion=success`** (1/1 job). Artifact `nfr01-result` (id `16853029772`, 897 bytes) result JSON: **pass** — cold scan+profile **2.214 s** (scan 2.210 s, profile 0.004 s), warm repeat 2.208 s, fixture creation 0.813 s (excluded/reported), threshold 60.0 s, 50,000 files, truncated=false, manifests 5, issues 0, all checks true; environment Linux x86_64 (kernel 7.0.0-1018-aws), 4 CPUs, Python 3.12.16, GitHub-hosted runner. Local Windows hashes differ (CRLF text writes); determinism is asserted within each run. No `.env`, credential, live provider/AWS call or cloud resource was used (dispatch used the already-configured local git credential helper silently; it was never printed). A fresh complete CI run for this handoff commit is verified separately; the benchmark workflow does not run on push by design.
 
 ---
 
@@ -1471,7 +1473,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `ccd5c24`):** run `49484189659` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `5c930bd`):** run `49484189659` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1489,7 +1491,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** project API and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `21577fb`):** run `49480999179` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`; the Ubuntu/macOS matrices ran the new case-collision test (Windows skipped it as designed). No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `b035e26`):** run `49480999179` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`; the Ubuntu/macOS matrices ran the new case-collision test (Windows skipped it as designed). No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1507,13 +1509,13 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. Tombstone compaction/retention-of-tombstones is a future explicit decision. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `bfd256a`):** run `49322885474` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `00ba39e`):** run `49322885474` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke, T2 Linux and security. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `0592f06`):** run `49326639105` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
+**Hosted result (handoff commit `be1fa95`):** run `49326639105` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No credential, live provider/AWS call or cloud resource was used.
 
-**Hosted result (handoff commit `96e589b`):** run `49328906617` completed with `conclusion=failure` solely because the macOS 3.12 test job was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed, including serve-smoke and T2 Linux. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `3a4df19`):** run `49328906617` completed with `conclusion=failure` solely because the macOS 3.12 test job was cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **12/13** jobs passed, including serve-smoke and T2 Linux. A fresh complete run for this handoff commit is verified separately.
 
-**Hosted result (handoff commit `0637c42`):** run `49332882080` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke and T2 Linux. The code-identical complete success remains run `49326639105` for `0592f06` (13/13); a fresh complete run for this handoff commit is verified separately.
+**Hosted result (handoff commit `fcbcbc2`):** run `49332882080` completed with `conclusion=failure` solely because both macOS test jobs were cancelled by GitHub runner capacity (“The job was not acquired by Runner of type hosted even after multiple attempts”, macOS arm64 capacity notice) with zero steps run. All other **11/13** jobs passed, including serve-smoke and T2 Linux. The code-identical complete success remains run `49326639105` for `be1fa95` (13/13); a fresh complete run for this handoff commit is verified separately.
 
 ---
 
@@ -1531,7 +1533,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M2:** snapshot retention/purge policy, incremental rescan, project API, and a hosted/nightly 50k NFR-01 benchmark. **M2 is not complete.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (appended after push):** run `49309243822` for commit `499d73f` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive profile test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (appended after push):** run `49309243822` for commit `cd672fc` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The Ubuntu/macOS matrices ran the case-sensitive profile test; Windows skipped it as designed. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 ---
 
@@ -1547,7 +1549,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M4:** executable-trust activation/A5 and broader lifecycle/API completion remain; **M4 is not declared complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
-**Hosted result (feature commit `c85b044`):** run `49800300087` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)` with the hosted real Linux T2 evaluation step. The initial feature commit `5b7f81e` was superseded by amended `c85b044` after gitleaks flagged a literal test sentinel; the amended test constructs the sentinel from fragments and the complete run is green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `b3c77cd`):** run `49800300087` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)` with the hosted real Linux T2 evaluation step. The initial feature commit `5b7f81e` was superseded by amended `b3c77cd` after gitleaks flagged a literal test sentinel; the amended test constructs the sentinel from fragments and the complete run is green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1567,7 +1569,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M4:** real executable invocation/grants, any future project-scoped activation policy/pointer model, broader lifecycle/API completion and skill evolution remain; **M4 is not declared complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (feature commit `3b04f94`):** run `49855751466` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)` with the hosted real Linux T2 evaluation step. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `58d4aad`):** run `49855751466` reached `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)` with the hosted real Linux T2 evaluation step. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1587,7 +1589,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M4:** broader skill lifecycle/API work, any future project-scoped activation/approval model if required, metrics and skill evolution remain; **M4 is not declared complete.** M3 slices are all implemented (completion declaration remains an owner decision). M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (feature commit `3362c00`):** run `49998495648` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, whose steps `Verify real Linux T2 protections`, `Verify real Linux T2 skill evaluation` and the new `Verify real Linux T2 executable skill invocation` all passed. Attempt 1 had both macOS test jobs cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `c040d8d`):** run `49998495648` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, whose steps `Verify real Linux T2 protections`, `Verify real Linux T2 skill evaluation` and the new `Verify real Linux T2 executable skill invocation` all passed. Attempt 1 had both macOS test jobs cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1607,7 +1609,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M4:** broader lifecycle/mutation API, any future project-scoped activation/approval model, and skill evolution/metrics remain; **M4 remains in progress.** M1 A1/A2 software acceptance is verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (feature commit `e2a83be`):** run `50078350368` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `c8c956e`):** run `50078350368` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1627,7 +1629,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M4:** broader mutation/lifecycle API, any future project-scoped activation/approval model, and skill evolution/metrics remain; **M4 remains in progress.** M1 A1/A2 software acceptance remains verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (feature commit `9e2edf8`):** run `50092665660` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `ba3d850`):** run `50092665660` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1647,7 +1649,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M4:** broader grant inspection/mutation API, any future project-scoped activation/approval model, and skill evolution/metrics remain; **M4 remains in progress.** M1 A1/A2 software acceptance is verified; real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (feature commit `e777734`):** run `50105563592` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had the `test (macos-latest, 3.12)` job cancelled by runner capacity with zero steps; attempt 2 (`rerun-failed-jobs`) completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `78a63f3`):** run `50105563592` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had the `test (macos-latest, 3.12)` job cancelled by runner capacity with zero steps; attempt 2 (`rerun-failed-jobs`) completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1667,7 +1669,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining:** M4 software acceptance is passed. Optional extensions and project-scoped activation are future work; skill evolution/outcome metrics are M8. M1 real S3 Object Lock retention and GitHub branch protection remain operator/admin verification items. Delegation is M5; SSE/dashboard is M10.
 
 
-**Hosted result (audit commit `ea508c9`):** run `50814322467` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, which ran the real Linux T2 skill evaluation and executable skill invocation. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
+**Hosted result (audit commit `83c3c6c`):** run `50814322467` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`, which ran the real Linux T2 skill evaluation and executable skill invocation. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used (only the existing digest-pinned image pull in the hosted T2 job). A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1686,7 +1688,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** automatic delegation, delegation persistence and UI timeline, evidence aggregation, conflict resolution and full role-specific workflows. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `ac5b187`):** run `50829466478` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `8bbd8d9`):** run `50829466478` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had macOS test jobs cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1705,7 +1707,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** task-state integration of delegations, automatic delegation/selection, primary synthesis, evidence aggregation, conflict resolution and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `af228ce`):** run `50852780478` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `e842785`):** run `50852780478` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1724,7 +1726,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** task-state integration of delegation/synthesis, automatic delegation and selection, primary plan synthesis, a real evidence-ledger resolver, conflict-resolution presentation and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `c03283d`):** run `50877144283` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `fb4ec44`):** run `50877144283` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1743,7 +1745,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** broader automatic role selection, task-state linking of synthesis records, conflict-resolution presentation and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `7e1eec1`):** run `50977081109` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `7676878`):** run `50977081109` reached `status=completed`, **`conclusion=success`** on attempt 1: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1762,7 +1764,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M5:** conflict-resolution presentation and UI timelines. **M5 remains in progress.** M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `0127a84`):** run `50987318981` reached attempts 1-5 `status=completed`, **`conclusion=failure`**: **12/13 jobs passed**, including Ubuntu/Windows 3.11/3.12, macOS 3.12, `security`, `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The `test (macos-latest, 3.11)` job was cancelled by runner capacity with zero steps on every attempt and was rerun five times; earlier commits ran the same job successfully, so this is a runner-capacity outage, not a test failure. The full local suite and the Ubuntu/Windows 3.11 matrices pass. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (feature commit `f7e028c`):** run `50987318981` reached attempts 1-5 `status=completed`, **`conclusion=failure`**: **12/13 jobs passed**, including Ubuntu/Windows 3.11/3.12, macOS 3.12, `security`, `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. The `test (macos-latest, 3.11)` job was cancelled by runner capacity with zero steps on every attempt and was rerun five times; earlier commits ran the same job successfully, so this is a runner-capacity outage, not a test failure. The full local suite and the Ubuntu/Windows 3.11 matrices pass. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 
 ---
@@ -1781,7 +1783,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining:** M5 feature slices are implemented; milestone completion is an owner decision. Dashboard/UI timeline visualization is M10. M4 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `b3b3733`):** run `51008278505` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
+**Hosted result (feature commit `b0821c3`):** run `51008278505` reached attempt 3 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempts 1 and 2 had the macOS 3.12 test job cancelled by runner capacity with zero steps; attempt 3 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used. A fresh complete run for this handoff commit is verified separately.
 
 
 ---
@@ -1798,11 +1800,11 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Verify (local):** focused M5/runtime/CLI/storage/API selection -> **84 passed**; full `pytest -q` -> **717 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 197 files already formatted; `mypy src` -> 114 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass and isolated-wheel `eis version` printed `eis 0.1.0a0`; Markdown links 50 files / 314 links / 0 broken.
 
-**Hosted CI recorded separately:** feature commit `b3b3733` run `51008278505` -> **13/13 jobs success on attempt 3** (includes macOS, T2 Linux and serve smoke). Final commit `6bdf18b` run `51015620592` -> attempts 1-4 all had both macOS test jobs **cancelled by runner capacity with zero steps** while the other 11 jobs passed; this is a GitHub macOS runner outage, not a test failure, and the same code passed those jobs on the feature commit. No empty commits or repeated pushes were made solely for green CI. This audit commit's own run is verified separately.
+**Hosted CI recorded separately:** feature commit `b0821c3` run `51008278505` -> **13/13 jobs success on attempt 3** (includes macOS, T2 Linux and serve smoke). Final commit `6352a9a` run `51015620592` -> attempts 1-4 all had both macOS test jobs **cancelled by runner capacity with zero steps** while the other 11 jobs passed; this is a GitHub macOS runner outage, not a test failure, and the same code passed those jobs on the feature commit. No empty commits or repeated pushes were made solely for green CI. This audit commit's own run is verified separately.
 
 **Remaining:** dashboard/UI timeline (M10); external operator items (branch protection, real S3 Object Lock retention).
 
-**Hosted result (feature commit `168a2a2`):** run `51041544289` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had both macOS test jobs cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used.
+**Hosted result (feature commit `d36e859`):** run `51041544289` reached attempt 2 `status=completed`, **`conclusion=success`**: all **13/13 jobs** passed, including Ubuntu/Windows/macOS 3.11/3.12 matrices, `security` (gitleaks/pip-audit), `package`, `privacy`, `Serve loopback smoke (real process)` and `T2 Linux container (real backend)`. Attempt 1 had both macOS test jobs cancelled by runner capacity with zero steps; attempt 2 completed green. No `.env`, credential, live provider/AWS call or cloud resource was used.
 
 
 ---
@@ -1821,7 +1823,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Remaining M6:** real external anchor backend, backup/restore tooling and drill, general network egress ledger, incident-response runbook, Windows limitation warnings and broader approval UX. **M6 remains in progress.** M5 software acceptance is passed; M1 external items (real S3 Object Lock retention, branch protection) remain operator/admin verification.
 
-**Hosted result (feature commit `1ab44d0`):** run `51081664272` reached attempt 1 `status=completed`, **`conclusion=failure`**: the macOS 3.12 test job was cancelled by runner capacity with zero steps, and the Ubuntu `typecheck` job failed because `ctypes.WinDLL`/`ctypes.wintypes` are Windows-only in typeshed. The follow-up commit replaces them with runtime-guarded `getattr` access and portable `ctypes` field types; local mypy and all six process-control tests pass again. The final commit's hosted CI is verified separately.
+**Hosted result (feature commit `1fe6751`):** run `51081664272` reached attempt 1 `status=completed`, **`conclusion=failure`**: the macOS 3.12 test job was cancelled by runner capacity with zero steps, and the Ubuntu `typecheck` job failed because `ctypes.WinDLL`/`ctypes.wintypes` are Windows-only in typeshed. The follow-up commit replaces them with runtime-guarded `getattr` access and portable `ctypes` field types; local mypy and all six process-control tests pass again. The final commit's hosted CI is verified separately.
 
 
 ---
@@ -1933,7 +1935,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Verify (local):** focused egress/policy selection -> **42 passed**; full `pytest -q` -> **764 passed, 12 skipped, 1 warning** (POSIX-only `openat`, six case-sensitive-FS tests, two gated benchmarks, gated hosted serve smoke, gated hosted T2 skill evaluation, gated hosted T2 executable invocation); `ruff check .` -> All checks passed; `ruff format --check .` -> 208 files already formatted; `mypy src` -> 120 files, 0 issues; `eis privacy-check` -> privacy: ok; `uv lock --check` exit 0; `pip-audit` -> no known vulnerabilities (fresh cache, local `eis` skipped as not on PyPI); `uv build` + `verify_wheel.py` pass; Markdown links 54 files / 350 links / 0 broken.
 
-**Hosted CI:** T2, serve smoke, security, package and privacy jobs have passed in recent runs (for example run `51116295912` at head `41e181b`). macOS test jobs on several recent runs were cancelled by runner capacity with zero steps and are recorded separately from test failures. This audit commit's run is reported separately.
+**Hosted CI:** T2, serve smoke, security, package and privacy jobs have passed in recent runs (for example run `51116295912` at head `dcda13f`). macOS test jobs on several recent runs were cancelled by runner capacity with zero steps and are recorded separately from test failures. This audit commit's run is reported separately.
 
 **Operator requirements:** real S3 Object Lock retention (adapter mock-tested only), GitHub branch protection, and the recurring monthly restore drill.
 
@@ -2107,8 +2109,8 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Hosted result (appended after push).**
 
-**Hosted CI (run 51588745341, head 6230e81):** every job succeeded except `security` (9 steps, failed at `gitleaks/gitleaks-action` `generic-api-key` in `tests/test_flutter_verification.py:45` due to the hex-suffixed sentinel string `EIS-PRIVATE-SENTINEL-7f3a`). The sentinel was replaced with the non-key-shaped `FLUTTER-PRIVATE-SENTINEL` and focused tests re-run; all macOS zero-step cancellations are deferred per standing instruction.
-**Hosted CI (run 51591353899, head 983c26c):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
+**Hosted CI (run 51588745341, head b9f0c85):** every job succeeded except `security` (9 steps, failed at `gitleaks/gitleaks-action` `generic-api-key` in `tests/test_flutter_verification.py:45` due to the hex-suffixed sentinel string `EIS-PRIVATE-SENTINEL-7f3a`). The sentinel was replaced with the non-key-shaped `FLUTTER-PRIVATE-SENTINEL` and focused tests re-run; all macOS zero-step cancellations are deferred per standing instruction.
+**Hosted CI (run 51591353899, head 1d083c8):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
 
 
 ---
@@ -2128,7 +2130,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** readiness/security reports, accepted-risk workflow, export preview, then the M7 acceptance audit. **M7 remains in progress.**
 
 **Hosted result (appended after push).**
-**Hosted CI (run 51597169870, head 2c0b570):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+**Hosted CI (run 51597169870, head cefdba2):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 
 ---
@@ -2146,7 +2148,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M7:** the evidence-linked M7 acceptance audit. **M7 remains in progress until that audit passes.**
 
 **Hosted result (appended after push).**
-**Hosted CI (run 51600871498, head 1b7e42a):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
+**Hosted CI (run 51600871498, head f8b4bc4):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including macOS and security).
 
 ---
 
@@ -2155,7 +2157,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Status:** M7 software acceptance **PASSED**; operator-owned real-tool/host/C2/external controls remain separately unverified.
 
 **Audit:** created `docs/M7_ACCEPTANCE_MATRIX.md` tracing every M7 roadmap requirement, FR-VERIFY-01..06 and the roadmap acceptance statement to ADRs 089?099, migrations `0031`?`0040`, implementation and executable tests (828 passed, 12 skipped locally; 64 M7 verification tests). Separated software acceptance from operator requirements: approved real scanner/runtime/SDK/engine identities and T2 host, external C2 export with consent, S3 Object Lock retention and GitHub branch protection. Recorded four defects found and fixed during the M7 work (gateway profile-ID mismatch, late Flutter error events, hosted Gitleaks sentinel, default-deny risk acceptance) and exact hosted CI runs `51591353899`, `51597169870`, `51600871498`.
-**Hosted CI (run 51603267210, head e586805, final acceptance matrix):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+**Hosted CI (run 51603267210, head fa76bc0, final acceptance matrix):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 
 ---
@@ -2164,7 +2166,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Status:** implementation complete and locally verified; hosted result appended after push
 
-**Reconciliation:** M7 software acceptance passed at `e586805`/`87942bf` (`docs/M7_ACCEPTANCE_MATRIX.md`), with operator-owned real-tool/T2/C2/S3/branch-protection requirements kept separate and zero-step macOS capacity cancellations recorded as outstanding infrastructure verification. Confirmed M8 (Controlled Skill Evolution) as the next roadmap milestone from `docs/EIS_IMPLEMENTATION_ROADMAP.md` and `docs/EIS_SKILL_EVOLUTION.md` ?15.
+**Reconciliation:** M7 software acceptance passed at `fa76bc0`/`9167b92` (`docs/M7_ACCEPTANCE_MATRIX.md`), with operator-owned real-tool/T2/C2/S3/branch-protection requirements kept separate and zero-step macOS capacity cancellations recorded as outstanding infrastructure verification. Confirmed M8 (Controlled Skill Evolution) as the next roadmap milestone from `docs/EIS_IMPLEMENTATION_ROADMAP.md` and `docs/EIS_SKILL_EVOLUTION.md` ?15.
 
 **Implemented:** `src/eis/core/skill_evolution.py` and migration `0041_skill_evolution` (append-only proposals, decisions, watchdog outcomes and freeze/kill-switch state with update/delete triggers and content-free audit). `classify_change()` derives E0-E5 from bounded content-addressed package snapshots and tool bindings, forbids evaluation-case deletion/modification, and computes permission diffs. `decide_evolution()` enforces Wilson 95% non-inferiority (`n ? 30`, margin 0.05), ?20 active executions, static-suite mutation check, zero critical failures or unexpected policy denials, freeze/kill switch, rate limits (?3/week, ?1 active proposal), mandatory approval for E3+, T2+approval for E4, approval+ADR for E5, and recorded `skill.evolve` policy allow for automatic activation. `assess_watchdog()` rolls back on critical failure, integrity alert, >10pp verification drop or >2? denial/correction/p95 spikes, and fails closed on missing observation; `execute_rollback()` reuses `activate_skill()` or disables via `deactivate_skill()` and records an append-only evidence hash. CLI adds `eis skill propose|proposals|decide|freeze|kill-switch|evolution-status|watchdog` with metadata-only output.
 
@@ -2175,7 +2177,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M8:** T2-run E4 evaluation against real executable packages, live watchdog ingestion from execution/invocation records, A5 approval wiring for E3-E5 decisions, evolution dashboard data, and the M8 acceptance audit. **M8 remains in progress.**
 
 **Hosted result (appended after push).**
-**Hosted CI (run 51611927228, head 0c62e4f):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+**Hosted CI (run 51611927228, head a07d3b3):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 ---
 
@@ -2188,7 +2190,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **835 passed, 12 skipped, 1 warning**; evolution + prior skill suites -> **67 passed, 2 skipped**; `ruff check .`, `ruff format --check .` (232 files), `mypy src` (136 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
 
 **Remaining M8/M9:** operator T2 evaluation of E4 executable packages, dedicated evolution A5 approval action bound to proposal hashes, periodic watchdog scheduling/correction-stream ingestion, cloud-model C2 consent; then M9 Automation. **Hosted result for this audit appended after push.**
-**Hosted CI (run 51618008787, head 9c1b871):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+**Hosted CI (run 51618008787, head 1ea6cbb):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
 
 
 ---
@@ -2197,7 +2199,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 
 **Status:** implementation complete and locally verified; hosted result appended after push
 
-**Reconciliation:** M8 software acceptance passed at `9c1b871` (`docs/M8_ACCEPTANCE_MATRIX.md`), with operator-owned T2/A5/C2 controls and zero-step macOS cancellations separated. Confirmed M9 (Automation) as the next roadmap milestone.
+**Reconciliation:** M8 software acceptance passed at `1ea6cbb` (`docs/M8_ACCEPTANCE_MATRIX.md`), with operator-owned T2/A5/C2 controls and zero-step macOS cancellations separated. Confirmed M9 (Automation) as the next roadmap milestone.
 
 **Implemented:** `src/eis/core/automation.py` and migration `0042_automation_jobs` (append-only job definitions, state events, idempotency keys, run transitions and local notifications with update/delete triggers and content-free audit). Interval (1?1440 min) and bounded 5-field UTC cron schedule evaluation; idempotency-keyed run creation (`sched:<job>:<slot>`) suppressing duplicates across worker restarts; time-bounded leases with `recover_expired_leases()`; exponential-backoff retries (60s base, 1h cap) and dead-letter after ?5 attempts; default-deny `automation.run` policy gate; mandatory `paused_for_approval` for `write` actions before any executor call; read-only local executor that binds verification evidence metadata without launching scanners, writes or network. CLI adds `eis job define|list|pause|resume|runs|notifications` and `eis worker` (`--continuous` refused).
 
@@ -2208,7 +2210,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M9:** event-driven triggers, A3 approval pause/resume wiring, real scheduled scanner invocation, project health and pre-release readiness jobs, automation templates, M9 acceptance audit. **M9 remains in progress.**
 
 **Hosted result (appended after push).**
-**Hosted CI (run 51624547204, head 11ad48b):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+**Hosted CI (run 51624547204, head ff873c7):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
 
 ---
 
@@ -2221,7 +2223,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **842 passed, 12 skipped, 1 warning**; automation + evolution + storage + report focused selection -> **33 passed**; `ruff check .`, `ruff format --check .` (235 files), `mypy src` (138 files, 0 issues), `eis privacy-check`, `uv lock --check`, pip-audit, wheel verification and Markdown checks clean.
 
 **Remaining roadmap:** M10 Dashboard/CLI/Integrations, M11 Open-Source Beta, M12 Research and Evaluation, plus M9 operator follow-ups listed in `docs/M9_ACCEPTANCE_MATRIX.md` ?5. **Hosted result for this audit appended after push.**
-**Hosted CI (run 51629543480, head ce91fa0):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+**Hosted CI (run 51629543480, head 1ac2f27):** completed, conclusion=failure attempt=1; all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
 
 ---
 
@@ -2247,9 +2249,9 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Remaining M10:** CLI shell completion, dedicated IDE extension package, root registration/knowledge remain CLI-only by security design. **M10 is in progress pending hosted CI.**
 
 **Hosted result (appended after push).**
-**Hosted CI (run 51647154044, head ce1c534):** failed only in new `frontend` job step 10 (`npx playwright install --with-deps chromium`: "Playwright does not support chromium on ubuntu26.04-x64"); `test (macos-latest, 3.11)` cancelled with zero steps (capacity, deferred). Fixed by pinning the `frontend` job to `ubuntu-24.04`, verified by CI on the follow-up commit.
-**Hosted CI (run 51649842509, head 41fbdeb):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved). Created `docs/M10_ACCEPTANCE_MATRIX.md`.
-**Hosted CI (run 51649842509, head 41fbdeb):** all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` zero-step capacity cancellations (deferred; macOS coverage preserved).
+**Hosted CI (run 51647154044, head 5b4acbb):** failed only in new `frontend` job step 10 (`npx playwright install --with-deps chromium`: "Playwright does not support chromium on ubuntu26.04-x64"); `test (macos-latest, 3.11)` cancelled with zero steps (capacity, deferred). Fixed by pinning the `frontend` job to `ubuntu-24.04`, verified by CI on the follow-up commit.
+**Hosted CI (run 51649842509, head 1e4eec7):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved). Created `docs/M10_ACCEPTANCE_MATRIX.md`.
+**Hosted CI (run 51649842509, head 1e4eec7):** all jobs succeeded including `frontend` on `ubuntu-24.04`, except `test (macos-latest, 3.11|3.12)` zero-step capacity cancellations (deferred; macOS coverage preserved).
 
 ---
 
@@ -2262,7 +2264,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **847 passed, 12 skipped, 1 warning**; release readiness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (246 files), `mypy src` (140 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel verification, SBOM check and Markdown links clean.
 
 **Remaining roadmap:** M12 Research and Evaluation (literature review, pre-registration, benchmark harness, dataset, paper draft), plus M10 shell completion/IDE extension and M11 operator release actions. **Hosted result for this head appended after push.**
-**Hosted CI (run 51655279852, head a779dad):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
+**Hosted CI (run 51655279852, head c75c658):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred; macOS coverage preserved).
 
 
 ---
@@ -2276,7 +2278,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **850 passed, 12 skipped, 1 warning**; benchmark harness focused suite -> **3 passed**; `ruff check .`, `ruff format --check .` (248 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown checks clean.
 
 **Owner decisions required to finish M12 empirical acceptance:** approve real/public dataset provenance, provider authorization, ablation design and publication venue; perform literature review, experiment runs, independent replication and paper draft. **Hosted result for this head appended after push.**
-**Hosted CI (run 51660046029, head 5bc8c2b):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).
+**Hosted CI (run 51660046029, head bdbe864):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).
 
 
 ---
@@ -2290,7 +2292,7 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **852 passed, 12 skipped, 1 warning**; `ruff check .`, `ruff format --check .` (249 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown checks clean.
 
 **Unverified external items:** S3 Object Lock retention, GitHub branch protection, approved real tool/T2 host identities, T2 E4 evaluation, evolution A5 and automation A3 wiring, tagged/signed beta release, three-OS clean installs, trademark/disclosure, manual accessibility review, packaged IDE extension, M12 real study and independent replication. No releases published, cloud resources provisioned, money spent, protections changed or live providers called. **Hosted result for this final head appended after push.**
-**Hosted CI (run 51726884230, head 5c56802):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+**Hosted CI (run 51726884230, head 80bfa84):** completed, conclusion=failure attempt=1; all jobs succeeded including `frontend`, except `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 
 ---
@@ -2304,4 +2306,4 @@ It prevents two agents from silently undoing each other's work. It does **not** 
 **Verify (local):** full `pytest -q` -> **854 passed, 12 skipped, 1 warning**; runbook + readiness + CI workflow focused selection -> **11 passed**; `ruff check .`, `ruff format --check .` (250 files), `mypy src` (141 files, 0 issues), `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit, `uv build`, wheel/SBOM verification and Markdown links clean.
 
 **No external actions taken:** no cloud resources, GitHub settings, releases, credentials or live providers touched. **Hosted result for this head appended after push.**
-**Hosted CI (run 51731326397, head a408c3a):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).
+**Hosted CI (run 51731326397, head eec60c0):** completed, conclusion=success, attempt=1, **ALL_JOBS_SUCCESS** (including frontend, security, privacy, package, T2 Linux, serve smoke and both macOS jobs).

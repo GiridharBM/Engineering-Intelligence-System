@@ -16,7 +16,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 
 ## 1. Method and evidence
 
-M7 software acceptance was recorded at `e586805`/`87942bf`
+M7 software acceptance was recorded at `fa76bc0`/`9167b92`
 ([M7_ACCEPTANCE_MATRIX.md](M7_ACCEPTANCE_MATRIX.md)), with external operator requirements
 and outstanding macOS capacity cancellations kept separate. M8 implementation lives in
 `src/eis/core/skill_evolution.py`, migration `0041_skill_evolution`, CLI `eis skill
@@ -82,10 +82,10 @@ append-only; `test_migration_0040_to_0041_preserves_records` proves historical r
 
 ## 5. Hosted CI record
 
-- `0c62e4f` (M8 first slice), run `51611927228`: completed, all jobs succeeded except
+- `a07d3b3` (M8 first slice), run `51611927228`: completed, all jobs succeeded except
   `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per
   standing instruction; macOS coverage and workflow preserved).
-- `9c1b871` (recorded watchdog ingestion + this matrix), run `51618008787`: all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+- `1ea6cbb` (recorded watchdog ingestion + this matrix), run `51618008787`: all jobs succeeded except `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 ---
 

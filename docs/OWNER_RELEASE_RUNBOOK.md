@@ -157,7 +157,7 @@ Local CI evidence is synthetic/fake-runner for most binaries. To close real-tool
   on Windows 11, Linux x86_64 and macOS, profiles `samples/synthetic-python`, runs
   `eis verify --scanner pytest` with approved digests, and times the flow (<30 min for
   public beta acceptance). Retain dated transcripts per OS.
-- **macOS hosted capacity:** final audit head `5c56802` run `51726884230` had one
+- **macOS hosted capacity:** final audit head `80bfa84` run `51726884230` had one
   zero-step macOS 3.11 cancellation; obtain a capacity-stable green run for the final
   release head without repeated retries.
 - **M12 independent replication:** owner approves real/public dataset provenance and

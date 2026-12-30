@@ -153,13 +153,13 @@ recorded honestly in §10.
 
 ## 10. Hosted verification
 
-- Feature commit `b3b3733` (review timeline): run `51008278505` reached **13/13 jobs
+- Feature commit `b0821c3` (review timeline): run `51008278505` reached **13/13 jobs
   success on attempt 3**, including Ubuntu/Windows/macOS 3.11/3.12, the real T2 Linux job and
   the serve smoke job.
-- Final commit `6bdf18b` (handoff only, one Markdown line): run `51015620592` was retried four
+- Final commit `6352a9a` (handoff only, one Markdown line): run `51015620592` was retried four
   times; both `test (macos-latest, 3.11|3.12)` jobs were **cancelled by runner capacity with
   zero steps** on every attempt. All other 11 jobs passed. This is a GitHub macOS runner
   outage, not a test failure, and the same code passed the macOS jobs on the feature commit.
-  Outstanding verification: macOS jobs for `6bdf18b` once capacity is available.
+  Outstanding verification: macOS jobs for `6352a9a` once capacity is available.
 - Later audit commits have their own runs recorded in the handoff; no empty commits or
   repeated pushes were made solely to obtain green CI.

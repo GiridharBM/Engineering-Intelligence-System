@@ -151,7 +151,7 @@ mismatch was found and fixed (`eis audit events` does not exist; the runbook now
 
 - Software evidence for T2, serve smoke, security, package and privacy comes from hosted
   runs; the `T2 Linux container (real backend)` job has passed in every run of the recent
-  M6 commits (for example run `51116295912` at head `41e181b`).
+  M6 commits (for example run `51116295912` at head `dcda13f`).
 - **macOS zero-step cancellations (separate from test failures):** several recent runs had
   `test (macos-latest, 3.11|3.12)` cancelled by GitHub runner capacity with **zero steps
   executed**. These are infrastructure cancellations, not failures; all other jobs passed.

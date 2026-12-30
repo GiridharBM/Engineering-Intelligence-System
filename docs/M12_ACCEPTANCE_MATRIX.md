@@ -13,7 +13,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 
 ## 1. Method and evidence
 
-M11 software acceptance passed at `a779dad` ([M11_ACCEPTANCE_MATRIX.md](M11_ACCEPTANCE_MATRIX.md)).
+M11 software acceptance passed at `c75c658` ([M11_ACCEPTANCE_MATRIX.md](M11_ACCEPTANCE_MATRIX.md)).
 M12 harness implementation lives in `src/eis/core/benchmark.py`, `benchmarks/`,
 `eis benchmark run|report` and `tests/test_benchmark_harness.py` (3 tests). No `.env`
 was read and no live provider/cloud call was made.
@@ -53,8 +53,8 @@ verification, Markdown link checks and frontend checks all pass.
 
 ## 4. Hosted CI record
 
-- `5bc8c2b` (M12 harness + this matrix), run `51660046029`: **ALL_JOBS_SUCCESS** (attempt 1, including frontend and macOS). Prior M11 head
-`a779dad` run `51655279852` passed all non-macOS jobs, including `frontend`, with only
+- `bdbe864` (M12 harness + this matrix), run `51660046029`: **ALL_JOBS_SUCCESS** (attempt 1, including frontend and macOS). Prior M11 head
+`c75c658` run `51655279852` passed all non-macOS jobs, including `frontend`, with only
 zero-step macOS capacity cancellations (deferred).
 
 ---

@@ -17,7 +17,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 
 ## 1. Method and evidence
 
-M10 software acceptance passed at `3c665e9` ([M10_ACCEPTANCE_MATRIX.md](M10_ACCEPTANCE_MATRIX.md)).
+M10 software acceptance passed at `147b6dc` ([M10_ACCEPTANCE_MATRIX.md](M10_ACCEPTANCE_MATRIX.md)).
 M11 locally checkable implementation lives in `scripts/generate_sbom.py`, `Dockerfile`,
 `.dockerignore`, public docs, `.github/` templates, `samples/` and `eis release-check`
 (`tests/test_release_readiness.py`, 3 tests). Full local suite: **847 passed, 12 skipped,
@@ -62,8 +62,8 @@ link checks, `npm --prefix web run build`, `npm --prefix web test` and
 
 ## 4. Hosted CI record
 
-- `a779dad` (M11 implementation + this matrix), run `51655279852`: all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved). Prior M10 head
-`41fbdeb` run `51649842509` passed `frontend` on `ubuntu-24.04`, with only zero-step
+- `c75c658` (M11 implementation + this matrix), run `51655279852`: all jobs succeeded including `frontend`, except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved). Prior M10 head
+`1e4eec7` run `51649842509` passed `frontend` on `ubuntu-24.04`, with only zero-step
 macOS capacity cancellations (deferred per standing instruction).
 
 ---

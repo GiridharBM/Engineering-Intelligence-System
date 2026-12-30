@@ -70,7 +70,7 @@ Hard dependencies: M1 → everything; M2 → M3; M3 → M5; M4 → M8; M6 → M7
 
 **Objective.** Create a safe, reproducible repository and CI baseline.
 
-**Status.** Foundation implemented on 2026-11-20; clean-copy reproducibility and a CI workflow review verified locally on 2026-11-23. M0.2 is **not complete**: branch protection remains outstanding. Hosted CI run `45958723773` for `df5847e` reached `conclusion=success`; clean-copy reproducibility was verified locally on 2026-11-23.
+**Status.** Foundation implemented on 2026-11-20; clean-copy reproducibility and a CI workflow review verified locally on 2026-11-23. M0.2 is **not complete**: branch protection remains outstanding. Hosted CI run `45958723773` for `21b06e0` reached `conclusion=success`; clean-copy reproducibility was verified locally on 2026-11-23.
 
 **Depends on.** M0.1; approvals for Git initialisation and the Apache-2.0 licence were granted on 2026-11-20.
 

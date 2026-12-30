@@ -15,7 +15,7 @@ Related: [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md),
 
 ## 1. Method and evidence
 
-M8 software acceptance was recorded at `9c1b871`
+M8 software acceptance was recorded at `1ea6cbb`
 ([M8_ACCEPTANCE_MATRIX.md](M8_ACCEPTANCE_MATRIX.md)). M9 implementation lives in
 `src/eis/core/automation.py`, migration `0042_automation_jobs`, CLI `eis job|worker` and
 `tests/test_automation.py` (7 tests). No `.env` was read and no live provider or cloud
@@ -57,10 +57,10 @@ Markdown link and ADR checks all pass. Migration `0041`->`0042` preserves prior 
 
 ## 4. Hosted CI record
 
-- `11ad48b` (M9 first slice), run `51624547204`: completed, all jobs succeeded except
+- `ff873c7` (M9 first slice), run `51624547204`: completed, all jobs succeeded except
   `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred per
   standing instruction; macOS coverage preserved).
-- `ce91fa0` (event triggers + this matrix), run `51629543480`: all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
+- `1ac2f27` (event triggers + this matrix), run `51629543480`: all jobs succeeded except `test (macos-latest, 3.11|3.12)` cancelled with zero steps by runner capacity (deferred per standing instruction; macOS coverage preserved).
 
 ---
 

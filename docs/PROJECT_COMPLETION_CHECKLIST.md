@@ -1,5 +1,7 @@
 # Project Completion Checklist (Final Audit, 2026-12-25)
 
+> **Commit IDs:** the IDs in these documents were updated on 30 December 2026, after the commit history was rewritten to change author details. File contents did not change. GitHub Actions runs from before that date still show the earlier IDs.
+
 Scope: every acceptance requirement in [EIS_IMPLEMENTATION_ROADMAP.md](EIS_IMPLEMENTATION_ROADMAP.md)
 (M0–M12), all milestone acceptance matrices
 ([M1](M1_ACCEPTANCE_MATRIX.md), [M4](M4_ACCEPTANCE_MATRIX.md),
@@ -26,7 +28,7 @@ Local final evidence: **852 passed, 12 skipped, 1 warning** (850 before the 2 co
 integration manifest tests); Ruff (248 files), mypy (141 files, 0 issues),
 `eis privacy-check`, `eis release-check --strict`, `uv lock --check`, pip-audit,
 `uv build`, wheel/SBOM verification, Markdown checks; `npm --prefix web run build`,
-3 component/axe tests, 1 Playwright E2E/axe test. Final hosted CI for `5bc8c2b` run
+3 component/axe tests, 1 Playwright E2E/axe test. Final hosted CI for `bdbe864` run
 `51660046029`: **ALL_JOBS_SUCCESS**.
 
 ---
@@ -75,7 +77,7 @@ sets for a private usable release (?7A) and a public beta (?7B) are defined ther
 
 | Requirement | Classification | Current evidence | Remaining action | Responsible person | Expected completion evidence |
 |---|---|---|---|---|---|
-| Hosted macOS test jobs for past zero-step capacity cancellations | Independent verification | `5bc8c2b` run `51660046029` **ALL_JOBS_SUCCESS**; final audit head `5c56802` run `51726884230` all jobs passed except `test (macos-latest, 3.11)` zero-step capacity cancellation | Await a capacity-stable macOS run for final head `5c56802` (no repeated retries) | CI infrastructure / Maintainer | Green macOS job for `5c56802` or documented capacity outage |
+| Hosted macOS test jobs for past zero-step capacity cancellations | Independent verification | `bdbe864` run `51660046029` **ALL_JOBS_SUCCESS**; final audit head `80bfa84` run `51726884230` all jobs passed except `test (macos-latest, 3.11)` zero-step capacity cancellation | Await a capacity-stable macOS run for final head `80bfa84` (no repeated retries) | CI infrastructure / Maintainer | Green macOS job for `80bfa84` or documented capacity outage |
 | Real T2 container protections on operator Linux host | Independent verification | Hosted `t2-linux` CI job green; `scripts/verify_t2_linux.py` | Run T2 probe on operator's target Linux host/image | Operator | Probe output showing all capabilities sufficient |
 | Real approved scanner/runtime precision/recall on seeded real fixture | Independent verification | Synthetic corpus tests and fake-runner evidence only | Run approved Gitleaks/Semgrep/OSV/Trivy/pytest/Node/Java/Flutter/container binaries on seeded fixture | Operator / Independent reviewer | Real normalized findings, coverage and audit-linked runs |
 | External developer <30-minute install/profile/verify rehearsal | Independent verification | Public docs and synthetic samples exist | External developer follows `docs/INSTALL.md` timed | External beta tester | Timed report with commands and outcomes |
@@ -98,7 +100,7 @@ sets for a private usable release (?7A) and a public beta (?7B) are defined ther
 
 All software-owned roadmap requirements through M12 have implementation and executable
 evidence; the final full suite is **852 passed, 12 skipped, 1 warning** and hosted CI for
-`5bc8c2b` (`51660046029`) passed all jobs. Full project completion is **not declared**
+`bdbe864` (`51660046029`) passed all jobs. Full project completion is **not declared**
 until the owner/operator actions in §2 and independent verification in §3 are evidenced.
 External requirements remain explicitly unverified.
 

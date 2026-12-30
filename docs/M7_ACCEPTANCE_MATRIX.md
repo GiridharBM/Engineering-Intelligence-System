@@ -118,7 +118,7 @@ Markdown links and ADR entries were checked. **PASS.**
   failures and added `tests/test_flutter_verification.py` late-error coverage.
 - Hosted Gitleaks flagged the hex-suffixed privacy sentinel
   `EIS-PRIVATE-SENTINEL-7f3a` in `tests/test_flutter_verification.py`; replaced with
-  `FLUTTER-PRIVATE-SENTINEL` and verified hosted success at `983c26c` (run `51591353899`).
+  `FLUTTER-PRIVATE-SENTINEL` and verified hosted success at `1d083c8` (run `51591353899`).
 - `eis risk-accept` without `--policy-file` initially skipped policy evaluation; fixed to
   always use default-deny `PolicyService` and covered by
   `tests/test_verification_reports.py::test_cli_reports_risk_export_and_preview`.
@@ -144,13 +144,13 @@ Markdown links and ADR entries were checked. **PASS.**
 - **External S3 Object Lock retention and GitHub branch protection: UNVERIFIED**
   (carried from M6; operator-owned).
 - **Hosted CI (exact evidence):**
-  - `983c26c` (Flutter + Gitleaks sentinel fix), run `51591353899`: **ALL_JOBS_SUCCESS** (attempt 1, including macOS and security).
-  - `2c0b570` (container build), run `51597169870`: all jobs succeeded except
+  - `1d083c8` (Flutter + Gitleaks sentinel fix), run `51591353899`: **ALL_JOBS_SUCCESS** (attempt 1, including macOS and security).
+  - `cefdba2` (container build), run `51597169870`: all jobs succeeded except
     `test (macos-latest, 3.11)` cancelled with zero steps by runner capacity
     (deferred per standing instruction; macOS coverage and workflow preserved).
-  - `1b7e42a` (reports, accepted risks, export preview), run `51600871498`:
+  - `f8b4bc4` (reports, accepted risks, export preview), run `51600871498`:
     **ALL_JOBS_SUCCESS** (attempt 1).
-  - `e586805` (this matrix), run `51603267210`: all jobs succeeded except
+  - `fa76bc0` (this matrix), run `51603267210`: all jobs succeeded except
     `test (macos-latest, 3.12)` cancelled with zero steps by runner capacity (deferred).
   Zero-step macOS cancellations are infrastructure issues, not software failures.
 
