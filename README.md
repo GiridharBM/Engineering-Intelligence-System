@@ -6,6 +6,14 @@ EIS is a local-first, privacy-preserving, open-source engineering agent. It help
 
 > Become more capable through verified experience, not more powerful through unrestricted permissions.
 
+## Demo
+
+https://github.com/user-attachments/assets/45e88df6-3f13-4419-b222-74e83109f86a
+
+The console opens with a token, shows one proposed file change waiting for a person, the project it belongs to, and two scanner runs with the reason each one could not start.
+
+*The project is made up and no AI model is connected. Neither scanner run executed tests: one was refused by policy, and the other needs a Linux sandbox that this Windows laptop does not have.*
+
 ## How it works
 
 [![EIS architecture: agents propose, the policy engine and a person decide, then the action runs](docs/media/architecture.png)](https://portfolio-nine-sepia-69.vercel.app/work/engineering-intelligence-system)
@@ -156,11 +164,11 @@ Then open `http://127.0.0.1:8765/dashboard` and enter the token. Registering pro
 
 ### Checks
 
-Results on 30 December 2026 (Windows 11, Python 3.12.13):
+Results on 1 January 2027 (Windows 11, Python 3.12.13):
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 854 passed, 12 skipped |
+| `uv run pytest -q` | 855 passed, 12 skipped |
 | `npm --prefix web test` | 3 passed |
 | `uv run ruff check .` | pass |
 | `uv run ruff format --check .` | pass |
