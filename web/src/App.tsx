@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createApi, subscribeEvents, type RequestFn } from "./api";
 import { listFrom, shortId, text, when, words, type Item } from "./format";
-import { Empty, Facts, Scene, Signal, State, Timeline } from "./parts";
+import { Empty, EventBars, Facts, Guard, Icon, State, Timeline } from "./parts";
 
 const VIEWS = [
   "Overview",
@@ -17,7 +17,7 @@ const VIEWS = [
 type View = (typeof VIEWS)[number];
 
 const HEADLINES: Record<View, string> = {
-  Overview: "Checking the line.",
+  Overview: "Checking the gate.",
   Projects: "Which folders can it see?",
   Sessions: "What did you ask for?",
   Approvals: "Should this go ahead?",
@@ -25,7 +25,7 @@ const HEADLINES: Record<View, string> = {
   Knowledge: "What has it learned?",
   Skills: "What is it trained to do?",
   Runs: "Did the checks really run?",
-  Settings: "Connect to your signal box.",
+  Settings: "Unlock the console.",
 };
 
 const LEADS: Record<View, string> = {
@@ -60,6 +60,7 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
   const [meta, setMeta] = useState<Item | null>(null);
   const [pending, setPending] = useState<Item[]>([]);
   const [activity, setActivity] = useState<Item[]>([]);
+  const [runCount, setRunCount] = useState<number | null>(null);
   const [detail, setDetail] = useState<Item | null>(null);
   const [runId, setRunId] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -96,10 +97,12 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
         keep(() => setMeta(nextMeta));
         if (view === "Overview") {
           const approvals = listFrom(await api("/api/v1/approvals"), "approvals");
-          const timeline = listFrom(await api("/api/v1/timeline?limit=8"), "items");
+          const timeline = listFrom(await api("/api/v1/timeline?limit=48"), "items");
+          const allRuns = listFrom(await api("/api/v1/verifications?limit=100"), "runs");
           keep(() => {
             setPending(approvals);
             setActivity(timeline);
+            setRunCount(allRuns.length);
           });
         } else {
           const sessions = listFrom(await api("/api/v1/sessions"), "sessions");
@@ -176,37 +179,44 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
     !token && view !== "Settings"
       ? "Enter your local API token in Settings to load metadata."
       : view === "Overview" && meta?.policy_default === "deny"
-        ? "The signal stays at stop. Anything you have not allowed is refused."
+        ? "Default deny is on. Anything you have not allowed is refused."
         : LEADS[view];
 
   return (
     <>
       <a className="skip" href="#main">Skip to content</a>
-      <Scene />
-      <header className="topbar">
-        <h1>Engineering Intelligence System</h1>
+      <div className="console">
+      <aside className="side">
+        <h1>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 2l12 4.5v9C28 23 23 28 16 30.5 9 28 4 23 4 15.5v-9z" />
+            <path className="brand-key" d="M16 11v9M12.5 15.5h7" />
+          </svg>
+          Engineering Intelligence System
+        </h1>
+        <nav aria-label="Dashboard sections">
+          <ul>
+            {VIEWS.map((item) => (
+              <li key={item}>
+                <button
+                  type="button"
+                  aria-current={view === item ? "page" : undefined}
+                  onClick={() => setView(item)}
+                >
+                  <Icon name={item} />
+                  {item}
+                  {item === "Approvals" && pending.length > 0 && (
+                    <span className="count" aria-hidden="true">{pending.length}</span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
         <p aria-live="polite" className={`link link-${stream}`}>
           {token ? `Live events: ${stream}` : "Not connected"}
         </p>
-      </header>
-      <nav aria-label="Dashboard sections">
-        <ul>
-          {VIEWS.map((item) => (
-            <li key={item}>
-              <button
-                type="button"
-                aria-current={view === item ? "page" : undefined}
-                onClick={() => setView(item)}
-              >
-                {item}
-                {item === "Approvals" && pending.length > 0 && (
-                  <span className="count" aria-hidden="true">{pending.length}</span>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      </aside>
       <main id="main" tabIndex={-1}>
         <div className={home ? "hero" : "hero hero-small"}>
           <div>
@@ -220,7 +230,7 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
               <button type="button" className="primary" onClick={() => setView("Approvals")}>Review</button>
             )}
           </div>
-          <Signal />
+          {home && <Guard events={token ? activity : []} waiting={token ? pending.length : 0} />}
         </div>
         {loading && <p role="status" className="loading">Loading…</p>}
         {error && (
@@ -258,23 +268,31 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
         {token && view === "Overview" && meta && (
           <>
             <Facts
-              className="ticket"
+              className="tiles"
               rows={[
-                ["Version", text(meta.version)],
-                ["Model", meta.model_configured ? text(meta.model) : "None set"],
-                ["Cloud models", meta.allow_cloud ? "Allowed" : "Off"],
+                ["Waiting for you", text(pending.length)],
                 ["Registered folders", text(meta.project_roots)],
-                ["Policy", text(meta.policy_version)],
+                ["Scanner runs", runCount === null ? "…" : text(runCount)],
+                ["Cloud models", meta.allow_cloud ? "Allowed" : "Off"],
+                ["Model", meta.model_configured ? text(meta.model) : "None set"],
+                ["Version", text(meta.version)],
               ]}
             />
-            <section className="panel" aria-labelledby="activity">
-              <h3 id="activity">Latest activity</h3>
-              {activity.length > 0 ? (
-                <Timeline items={activity} />
-              ) : (
-                !loading && <Empty title="No activity yet">Sessions, scans and decisions appear here.</Empty>
-              )}
-            </section>
+            {activity.length > 0 ? (
+              <div className="split">
+                <section className="panel" aria-labelledby="activity">
+                  <h3 id="activity">Latest activity</h3>
+                  <Timeline items={activity.slice(0, 7)} />
+                </section>
+                <section className="panel" aria-labelledby="events">
+                  <h3 id="events">What was recorded</h3>
+                  <p className="quiet">The last {activity.length} events, by type.</p>
+                  <EventBars items={activity} />
+                </section>
+              </div>
+            ) : (
+              !loading && <Empty title="No activity yet">Sessions, scans and decisions appear here.</Empty>
+            )}
           </>
         )}
 
@@ -339,8 +357,8 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
             <ul className="held">
               {data.map((item) => (
                 <li key={text(item.approval_id)}>
-                  <Signal />
                   <div>
+                    <p className="held-flag">Held until you decide</p>
                     <p className="row-title">{text(item.summary)}</p>
                     <p className="path">{text(item.resource).replace(/^path:/, "")}</p>
                     <Facts
@@ -431,6 +449,7 @@ export function App({ apiFactory = createApi }: { apiFactory?: typeof createApi 
           </section>
         )}
       </main>
+      </div>
     </>
   );
 }

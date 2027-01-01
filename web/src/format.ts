@@ -21,7 +21,7 @@ export const when = (value: unknown): string =>
 
 export type Tone = "clear" | "stop" | "wait";
 
-const CLEAR = new Set(["passed", "pass", "active", "completed", "succeeded", "approved", "ok", "verified"]);
+const CLEAR = new Set(["passed", "pass", "active", "completed", "succeeded", "approved", "ok", "verified", "available"]);
 const STOP = new Set(["failed", "fail", "error", "denied", "rejected", "blocked", "critical", "high", "revoked"]);
 
 /** Unknown states stay neutral: the dashboard never upgrades them to a pass. */
