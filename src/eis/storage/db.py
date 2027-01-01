@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from alembic.config import Config
 from sqlalchemy import create_engine
 
 from eis.config import Settings
+
+_MIGRATION_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -28,13 +31,15 @@ class SqliteDatabase:
             "script_location",
             str(Path(__file__).resolve().parent / "migrations"),
         )
-        engine = create_engine(f"sqlite+pysqlite:///{self.path.as_posix()}")
-        try:
-            with engine.begin() as connection:
-                config.attributes["connection"] = connection
-                command.upgrade(config, "head")
-        finally:
-            engine.dispose()
+        # Alembic keeps its context in module globals, so parallel API requests must take turns.
+        with _MIGRATION_LOCK:
+            engine = create_engine(f"sqlite+pysqlite:///{self.path.as_posix()}")
+            try:
+                with engine.begin() as connection:
+                    config.attributes["connection"] = connection
+                    command.upgrade(config, "head")
+            finally:
+                engine.dispose()
 
     def connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
